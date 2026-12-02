@@ -243,7 +243,7 @@ export function parseSheetProgressPercent(raw: unknown): number | null {
 export const GOOGLE_APPS_SCRIPT_CODE = `/**
  * ==============================================================================
  * SISTEM INFORMASI MANAJEMEN HUNTARA BNPB - PROV. NTT
- * SCRIPT JEMBATAN WEBHOOK (GOOGLE APPS SCRIPT)
+ * SCRIPT JEMBATAN WEBHOOK (GOOGLE APPS SCRIPT) v2.1
  * TARGET FOLDER DRIVE: https://drive.google.com/drive/folders/1wSk1Z2u4vO2JJSRq8rpw4YHuKp2SW52u
  * TANPA LOGIN GOOGLE / TANPA FIREBASE / TANPA GOOGLE CLOUD CONSOLE
  * ==============================================================================
@@ -252,6 +252,39 @@ export const GOOGLE_APPS_SCRIPT_CODE = `/**
 const MAIN_FOLDER_ID = "1wSk1Z2u4vO2JJSRq8rpw4YHuKp2SW52u";
 const MAIN_FOLDER_NAME = "DOKUMENTASI_SIM_HUNTARA_BNPB_NTT";
 const SHEET_NAME = "DATABASE_SIM_HUNTARA_NTT";
+const DEFAULT_SPREADSHEET_ID = "1DvFQ0Sgr3q9FJIgiMzIE8iUwMJvaGCKiQP799OJyNOk";
+
+const STANDARD_HEADERS = [
+  "ID_UNIT", "NO_BNBA", "NAMA_PENERIMA", "NIK", "NO_KK", "RT", "DESA", "KECAMATAN",
+  "KABUPATEN", "VENDOR_PELAKSANA", "PROGRES_PERSEN", "STATUS_TAGIHAN",
+  "FOTO_0_DEPAN", "FOTO_0_SAMPING", "FOTO_0_DALAM", "FOTO_0_MCK",
+  "FOTO_50_DEPAN", "FOTO_50_SAMPING", "FOTO_50_DALAM", "FOTO_50_MCK",
+  "FOTO_100_DEPAN", "FOTO_100_SAMPING", "FOTO_100_DALAM", "FOTO_100_MCK",
+  "PERUBAHAN_DENAH", "KETERANGAN_DENAH", "TANGGAL_UPDATE", "FOLDER_GOOGLE_DRIVE"
+];
+
+function getTargetSpreadsheet(overrideSpreadsheetId) {
+  var id = String(overrideSpreadsheetId || "").trim();
+  if (id) {
+    var m = id.match(/\\/spreadsheets\\/d\\/([a-zA-Z0-9_-]+)/);
+    if (m && m[1]) id = m[1];
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (e) {}
+  }
+  try {
+    var active = SpreadsheetApp.getActiveSpreadsheet();
+    if (active) return active;
+  } catch (e) {}
+  try {
+    return SpreadsheetApp.openById(DEFAULT_SPREADSHEET_ID);
+  } catch (e) {}
+  return null;
+}
+
+function getTargetSheet(ss) {
+  return ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
+}
 
 function getTargetRootFolder(overrideFolderId) {
   const folderId = overrideFolderId || MAIN_FOLDER_ID;
@@ -274,13 +307,79 @@ function findColumnIndex(headers, possibleNames) {
   return -1;
 }
 
+function ensureColumn(sheet, headers, possibleNames, canonicalName) {
+  var idx = findColumnIndex(headers, possibleNames);
+  if (idx === -1) {
+    idx = headers.length;
+    sheet.getRange(1, idx + 1).setValue(canonicalName);
+    headers.push(canonicalName);
+  }
+  return idx;
+}
+
+function findTargetRowIndex(data, idColIdx, bnbaColIdx, namaColIdx, unitId, noBnba, recipientName) {
+  var targetId = String(unitId || "").trim().toLowerCase();
+  var targetIdNorm = targetId.replace(/[^a-z0-9]/g, "");
+  var targetBnba = parseInt(String(noBnba || "").replace(/\\D/g, ""), 10);
+  if (isNaN(targetBnba) && /^emka[-_]?\\d+$/i.test(targetId)) {
+    targetBnba = parseInt(targetId.replace(/\\D/g, ""), 10);
+  }
+  var targetName = String(recipientName || "").trim().toLowerCase().replace(/\\s+/g, " ");
+
+  // 1. Exact/Normalized ID_UNIT match
+  if (idColIdx !== -1 && targetId) {
+    for (var i = 1; i < data.length; i++) {
+      var rowId = String(data[i][idColIdx] || "").trim().toLowerCase();
+      if (!rowId) continue;
+      var rowIdNorm = rowId.replace(/[^a-z0-9]/g, "");
+      if (
+        rowId === targetId ||
+        rowId === "#" + targetId ||
+        rowId === targetId.replace(/^unit-/, "") ||
+        (targetIdNorm && rowIdNorm === targetIdNorm)
+      ) {
+        return i;
+      }
+    }
+  }
+
+  // 2. Exact NO_BNBA match
+  if (bnbaColIdx !== -1 && !isNaN(targetBnba) && targetBnba > 0) {
+    for (var j = 1; j < data.length; j++) {
+      var rowBnba = parseInt(String(data[j][bnbaColIdx] || "").replace(/\\D/g, ""), 10);
+      if (!isNaN(rowBnba) && rowBnba === targetBnba) {
+        return j;
+      }
+    }
+  }
+
+  // 3. Exact NAMA_PENERIMA match
+  if (namaColIdx !== -1 && targetName) {
+    for (var k = 1; k < data.length; k++) {
+      var rowName = String(data[k][namaColIdx] || "").trim().toLowerCase().replace(/\\s+/g, " ");
+      if (rowName && rowName === targetName) {
+        return k;
+      }
+    }
+  }
+
+  return -1;
+}
+
 function doGet(e) {
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sheet = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
+    const ss = getTargetSpreadsheet(e && e.parameter ? e.parameter.spreadsheetId : "");
+    if (!ss) throw new Error("Spreadsheet tidak dapat dibuka.");
+    const sheet = getTargetSheet(ss);
     const data = sheet.getDataRange().getValues();
     if (data.length === 0) {
-      return ContentService.createTextOutput(JSON.stringify({ status: "success", total: 0, data: [] })).setMimeType(ContentService.MimeType.JSON);
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        spreadsheetUrl: ss.getUrl(),
+        spreadsheetName: ss.getName(),
+        total: 0,
+        data: []
+      })).setMimeType(ContentService.MimeType.JSON);
     }
     const headers = data[0];
     const rows = [];
@@ -323,7 +422,7 @@ function doPost(e) {
     if (e.postData && e.postData.contents) {
       payload = JSON.parse(e.postData.contents);
     } else {
-      payload = e.parameter;
+      payload = e.parameter || {};
     }
 
     const action = payload.action || "upload_photo";
@@ -346,7 +445,10 @@ function doPost(e) {
 }
 
 function handlePhotoUpload(payload) {
-  const { unitId, slotKey, dataUrl, recipientName, desa, progressPercent, targetFolderId } = payload;
+  const {
+    unitId, noBnba, slotKey, dataUrl, recipientName, desa, kecamatan,
+    vendorName, progressPercent, targetFolderId, spreadsheetId
+  } = payload;
   if (!dataUrl) throw new Error("Data foto (dataUrl) kosong");
 
   const mainFolder = getTargetRootFolder(targetFolderId);
@@ -375,139 +477,184 @@ function handlePhotoUpload(payload) {
   const directThumbnailUrl = "https://lh3.googleusercontent.com/d/" + file.getId();
   const folderUrl = folderUnit.getUrl();
 
-  const sheetUrl = updateSpreadsheetWithPhoto(unitId, slotKey, fileUrl, directThumbnailUrl, progressPercent, folderUrl);
+  const sheetResult = updateSpreadsheetWithPhoto({
+    spreadsheetId: spreadsheetId,
+    unitId: unitId,
+    noBnba: noBnba,
+    recipientName: recipientName,
+    desa: desa,
+    kecamatan: kecamatan,
+    vendorName: vendorName,
+    slotKey: slotKey,
+    fileUrl: fileUrl,
+    directThumbnailUrl: directThumbnailUrl,
+    progressPercent: progressPercent,
+    folderUrl: folderUrl
+  });
 
   return ContentService.createTextOutput(JSON.stringify({
     status: "success",
-    message: "Foto berhasil disimpan ke Google Drive & link masuk ke Spreadsheet!",
+    message: sheetResult.sheetUpdated
+      ? "Foto berhasil disimpan ke Google Drive & link masuk ke Spreadsheet!"
+      : "Foto masuk ke Google Drive, namun gagal menulis ke Spreadsheet: " + (sheetResult.error || "Unknown"),
     fileUrl: fileUrl,
     directThumbnailUrl: directThumbnailUrl,
     folderUrl: folderUrl,
-    spreadsheetUrl: sheetUrl,
+    spreadsheetUrl: sheetResult.sheetUrl,
+    sheetUpdated: sheetResult.sheetUpdated,
+    matchedRow: sheetResult.matchedRow,
+    columnHeader: sheetResult.columnHeader,
     unitId: unitId,
     slotKey: slotKey
   })).setMimeType(ContentService.MimeType.JSON);
 }
 
-function updateSpreadsheetWithPhoto(unitId, slotKey, fileUrl, directThumbnailUrl, progressPercent, folderUrl) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
-  const data = sheet.getDataRange().getValues();
-  if (data.length === 0) return ss.getUrl();
-
-  const headers = data[0];
-
-  var idColIdx = findColumnIndex(headers, ["id_unit", "idunit", "id"]);
-  var bnbaColIdx = findColumnIndex(headers, ["no_bnba", "nobnba", "bnba", "no"]);
-  var progressColIdx = findColumnIndex(headers, ["progres_persen", "progres", "progress", "progrespersen"]);
-  var dateColIdx = findColumnIndex(headers, ["tanggal_update", "tgl_update", "tanggal", "tanggalupdate"]);
-  var folderColIdx = findColumnIndex(headers, ["folder_google_drive", "folder_drive", "folder", "drivedir", "foldergoogledrive"]);
-  var photoColIdx = findColumnIndex(headers, getSlotHeaderAliases(slotKey));
-
-  if (idColIdx === -1) return ss.getUrl();
-
-  // Automatically create missing header columns in row 1 if absent
-  if (folderColIdx === -1 && folderUrl) {
-    folderColIdx = headers.length;
-    sheet.getRange(1, folderColIdx + 1).setValue("FOLDER_GOOGLE_DRIVE");
-    headers.push("FOLDER_GOOGLE_DRIVE");
+function updateSpreadsheetWithPhoto(opts) {
+  const ss = getTargetSpreadsheet(opts.spreadsheetId);
+  if (!ss) {
+    return { sheetUrl: "", sheetUpdated: false, error: "Spreadsheet tidak ditemukan." };
+  }
+  const sheet = getTargetSheet(ss);
+  let data = sheet.getDataRange().getValues();
+  if (data.length === 0) {
+    sheet.getRange(1, 1, 1, STANDARD_HEADERS.length).setValues([STANDARD_HEADERS]);
+    data = [STANDARD_HEADERS.slice()];
   }
 
-  if (photoColIdx === -1) {
-    photoColIdx = headers.length;
-    var headerName = mapSlotToHeaderName(slotKey);
-    sheet.getRange(1, photoColIdx + 1).setValue(headerName);
-    headers.push(headerName);
+  const headers = data[0].slice();
+
+  var idColIdx = ensureColumn(sheet, headers, ["id_unit", "idunit", "id"], "ID_UNIT");
+  var bnbaColIdx = ensureColumn(sheet, headers, ["no_bnba", "nobnba", "bnba", "no"], "NO_BNBA");
+  var namaColIdx = ensureColumn(sheet, headers, ["nama_penerima", "namapenerima", "nama"], "NAMA_PENERIMA");
+  var desaColIdx = findColumnIndex(headers, ["desa"]);
+  var kecColIdx = findColumnIndex(headers, ["kecamatan"]);
+  var vendorColIdx = findColumnIndex(headers, ["vendor_pelaksana", "vendor"]);
+  var progressColIdx = ensureColumn(sheet, headers, ["progres_persen", "progres", "progress", "progrespersen"], "PROGRES_PERSEN");
+  var statusColIdx = findColumnIndex(headers, ["status_tagihan", "statustagihan", "status"]);
+  var dateColIdx = ensureColumn(sheet, headers, ["tanggal_update", "tgl_update", "tanggal", "tanggalupdate"], "TANGGAL_UPDATE");
+  var folderColIdx = ensureColumn(sheet, headers, ["folder_google_drive", "folder_drive", "folder", "drivedir", "foldergoogledrive"], "FOLDER_GOOGLE_DRIVE");
+  var photoColIdx = ensureColumn(sheet, headers, getSlotHeaderAliases(opts.slotKey), mapSlotToHeaderName(opts.slotKey));
+
+  var targetIdx = findTargetRowIndex(
+    data, idColIdx, bnbaColIdx, namaColIdx,
+    opts.unitId, opts.noBnba, opts.recipientName
+  );
+
+  var rowNum;
+  var createdNewRow = false;
+  if (targetIdx !== -1) {
+    rowNum = targetIdx + 1;
+  } else {
+    rowNum = sheet.getLastRow() + 1;
+    createdNewRow = true;
+    sheet.getRange(rowNum, idColIdx + 1).setValue(opts.unitId);
+    if (bnbaColIdx !== -1 && opts.noBnba) sheet.getRange(rowNum, bnbaColIdx + 1).setValue(opts.noBnba);
+    if (namaColIdx !== -1 && opts.recipientName) sheet.getRange(rowNum, namaColIdx + 1).setValue(opts.recipientName);
+    if (desaColIdx !== -1 && opts.desa) sheet.getRange(rowNum, desaColIdx + 1).setValue(opts.desa);
+    if (kecColIdx !== -1 && opts.kecamatan) sheet.getRange(rowNum, kecColIdx + 1).setValue(opts.kecamatan);
+    if (vendorColIdx !== -1 && opts.vendorName) sheet.getRange(rowNum, vendorColIdx + 1).setValue(opts.vendorName);
+    if (statusColIdx !== -1) sheet.getRange(rowNum, statusColIdx + 1).setValue("BELUM_DITAGIHKAN");
   }
 
-  if (progressColIdx === -1 && progressPercent !== undefined) {
-    progressColIdx = headers.length;
-    sheet.getRange(1, progressColIdx + 1).setValue("PROGRES_PERSEN");
-    headers.push("PROGRES_PERSEN");
+  var valueToWrite = opts.directThumbnailUrl || opts.fileUrl;
+  sheet.getRange(rowNum, photoColIdx + 1).setValue(valueToWrite);
+  if (progressColIdx !== -1 && opts.progressPercent !== undefined && opts.progressPercent !== null) {
+    sheet.getRange(rowNum, progressColIdx + 1).setValue(opts.progressPercent + "%");
+  }
+  if (dateColIdx !== -1) {
+    sheet.getRange(rowNum, dateColIdx + 1).setValue(Utilities.formatDate(new Date(), "Asia/Makassar", "yyyy-MM-dd HH:mm:ss"));
+  }
+  if (folderColIdx !== -1 && opts.folderUrl) {
+    sheet.getRange(rowNum, folderColIdx + 1).setValue(opts.folderUrl);
   }
 
-  if (dateColIdx === -1) {
-    dateColIdx = headers.length;
-    sheet.getRange(1, dateColIdx + 1).setValue("TANGGAL_UPDATE");
-    headers.push("TANGGAL_UPDATE");
-  }
-
-  var found = false;
-  var targetId = String(unitId || "").trim().toLowerCase();
-  var numericTarget = parseInt(targetId.replace(/\\D/g, ""), 10);
-
-  for (let i = 1; i < data.length; i++) {
-    var rowId = String(data[i][idColIdx] || "").trim().toLowerCase();
-    var rowBnba = bnbaColIdx !== -1 ? parseInt(String(data[i][bnbaColIdx] || "").replace(/\\D/g, ""), 10) : NaN;
-
-    var matchId = rowId && (rowId === targetId || rowId === "#" + targetId || rowId === targetId.replace("unit-", "") || rowId.replace(/[^a-z0-9]/g, "") === targetId.replace(/[^a-z0-9]/g, ""));
-    var matchBnba = !isNaN(numericTarget) && !isNaN(rowBnba) && rowBnba === numericTarget;
-    var matchRowIndex = (i === numericTarget) || (i === numericTarget - 1);
-
-    if (matchId || matchBnba || matchRowIndex) {
-      const rowNum = i + 1;
-      if (photoColIdx !== -1) {
-        sheet.getRange(rowNum, photoColIdx + 1).setValue(directThumbnailUrl || fileUrl);
-      }
-      if (progressColIdx !== -1 && progressPercent !== undefined && progressPercent !== null) {
-        sheet.getRange(rowNum, progressColIdx + 1).setValue(progressPercent + "%");
-      }
-      if (dateColIdx !== -1) {
-        sheet.getRange(rowNum, dateColIdx + 1).setValue(Utilities.formatDate(new Date(), "Asia/Makassar", "yyyy-MM-dd HH:mm:ss"));
-      }
-      if (folderColIdx !== -1 && folderUrl) {
-        sheet.getRange(rowNum, folderColIdx + 1).setValue(folderUrl);
-      }
-      found = true;
-      break;
-    }
-  }
-
-  if (!found && !isNaN(numericTarget) && numericTarget > 0 && numericTarget < data.length) {
-    var rowNum = numericTarget + 1;
-    if (photoColIdx !== -1) sheet.getRange(rowNum, photoColIdx + 1).setValue(directThumbnailUrl || fileUrl);
-    if (progressColIdx !== -1 && progressPercent !== undefined) sheet.getRange(rowNum, progressColIdx + 1).setValue(progressPercent + "%");
-    if (dateColIdx !== -1) sheet.getRange(rowNum, dateColIdx + 1).setValue(Utilities.formatDate(new Date(), "Asia/Makassar", "yyyy-MM-dd HH:mm:ss"));
-    if (folderColIdx !== -1 && folderUrl) sheet.getRange(rowNum, folderColIdx + 1).setValue(folderUrl);
-  }
-
-  return ss.getUrl();
+  SpreadsheetApp.flush();
+  return {
+    sheetUrl: ss.getUrl(),
+    sheetUpdated: true,
+    matchedRow: rowNum,
+    createdNewRow: createdNewRow,
+    columnHeader: headers[photoColIdx]
+  };
 }
 
 function handleUnitSync(payload) {
-  const { unitId, progressPercent, statusTagihan, perubahanDenah, keteranganDenah } = payload;
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
-  const data = sheet.getDataRange().getValues();
-  if (data.length === 0) return ContentService.createTextOutput(JSON.stringify({ status: "success" })).setMimeType(ContentService.MimeType.JSON);
+  const {
+    spreadsheetId, unitId, noBnba, recipientName, desa, kecamatan, vendorName,
+    progressPercent, statusTagihan, perubahanDenah, keteranganDenah, folderDriveUrl, photos
+  } = payload;
+  const ss = getTargetSpreadsheet(spreadsheetId);
+  if (!ss) {
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "error",
+      message: "Spreadsheet tidak ditemukan."
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+  const sheet = getTargetSheet(ss);
+  let data = sheet.getDataRange().getValues();
+  if (data.length === 0) {
+    sheet.getRange(1, 1, 1, STANDARD_HEADERS.length).setValues([STANDARD_HEADERS]);
+    data = [STANDARD_HEADERS.slice()];
+  }
 
-  const headers = data[0];
+  const headers = data[0].slice();
 
-  const idColIdx = findColumnIndex(headers, ["id_unit", "idunit", "id"]);
-  const progressColIdx = findColumnIndex(headers, ["progres_persen", "progres", "progress"]);
-  const statusColIdx = findColumnIndex(headers, ["status_tagihan", "statustagihan", "status"]);
+  const idColIdx = ensureColumn(sheet, headers, ["id_unit", "idunit", "id"], "ID_UNIT");
+  const bnbaColIdx = ensureColumn(sheet, headers, ["no_bnba", "nobnba", "bnba", "no"], "NO_BNBA");
+  const namaColIdx = ensureColumn(sheet, headers, ["nama_penerima", "namapenerima", "nama"], "NAMA_PENERIMA");
+  const desaColIdx = findColumnIndex(headers, ["desa"]);
+  const kecColIdx = findColumnIndex(headers, ["kecamatan"]);
+  const vendorColIdx = findColumnIndex(headers, ["vendor_pelaksana", "vendor"]);
+  const progressColIdx = ensureColumn(sheet, headers, ["progres_persen", "progres", "progress"], "PROGRES_PERSEN");
+  const statusColIdx = ensureColumn(sheet, headers, ["status_tagihan", "statustagihan", "status"], "STATUS_TAGIHAN");
   const denahColIdx = findColumnIndex(headers, ["perubahan_denah", "perubahandenah"]);
   const ketDenahColIdx = findColumnIndex(headers, ["keterangan_denah", "keterangandenah"]);
-  const dateColIdx = findColumnIndex(headers, ["tanggal_update", "tgl_update", "tanggal"]);
+  const folderColIdx = ensureColumn(sheet, headers, ["folder_google_drive", "folder_drive", "folder", "drivedir", "foldergoogledrive"], "FOLDER_GOOGLE_DRIVE");
+  const dateColIdx = ensureColumn(sheet, headers, ["tanggal_update", "tgl_update", "tanggal"], "TANGGAL_UPDATE");
 
-  for (let i = 1; i < data.length; i++) {
-    var rowId = String(data[i][idColIdx] || "").trim().toLowerCase();
-    var targetId = String(unitId || "").trim().toLowerCase();
-    if (rowId === targetId || rowId === "#" + targetId || rowId === targetId.replace("unit-", "")) {
-      const rowNum = i + 1;
-      if (progressColIdx !== -1 && progressPercent !== undefined) sheet.getRange(rowNum, progressColIdx + 1).setValue(progressPercent + "%");
-      if (statusColIdx !== -1 && statusTagihan) sheet.getRange(rowNum, statusColIdx + 1).setValue(statusTagihan);
-      if (denahColIdx !== -1 && perubahanDenah !== undefined) sheet.getRange(rowNum, denahColIdx + 1).setValue(perubahanDenah ? "YA" : "TIDAK");
-      if (ketDenahColIdx !== -1 && keteranganDenah) sheet.getRange(rowNum, ketDenahColIdx + 1).setValue(keteranganDenah);
-      if (dateColIdx !== -1) {
-        sheet.getRange(rowNum, dateColIdx + 1).setValue(Utilities.formatDate(new Date(), "Asia/Makassar", "yyyy-MM-dd HH:mm:ss"));
+  var targetIdx = findTargetRowIndex(
+    data, idColIdx, bnbaColIdx, namaColIdx,
+    unitId, noBnba, recipientName
+  );
+
+  var rowNum;
+  if (targetIdx !== -1) {
+    rowNum = targetIdx + 1;
+  } else {
+    rowNum = sheet.getLastRow() + 1;
+    sheet.getRange(rowNum, idColIdx + 1).setValue(unitId);
+    if (bnbaColIdx !== -1 && noBnba) sheet.getRange(rowNum, bnbaColIdx + 1).setValue(noBnba);
+    if (namaColIdx !== -1 && recipientName) sheet.getRange(rowNum, namaColIdx + 1).setValue(recipientName);
+    if (desaColIdx !== -1 && desa) sheet.getRange(rowNum, desaColIdx + 1).setValue(desa);
+    if (kecColIdx !== -1 && kecamatan) sheet.getRange(rowNum, kecColIdx + 1).setValue(kecamatan);
+    if (vendorColIdx !== -1 && vendorName) sheet.getRange(rowNum, vendorColIdx + 1).setValue(vendorName);
+  }
+
+  if (progressColIdx !== -1 && progressPercent !== undefined) sheet.getRange(rowNum, progressColIdx + 1).setValue(progressPercent + "%");
+  if (statusColIdx !== -1 && statusTagihan) sheet.getRange(rowNum, statusColIdx + 1).setValue(statusTagihan);
+  if (denahColIdx !== -1 && perubahanDenah !== undefined) sheet.getRange(rowNum, denahColIdx + 1).setValue(perubahanDenah ? "YA" : "TIDAK");
+  if (ketDenahColIdx !== -1 && keteranganDenah) sheet.getRange(rowNum, ketDenahColIdx + 1).setValue(keteranganDenah);
+  if (folderColIdx !== -1 && folderDriveUrl) sheet.getRange(rowNum, folderColIdx + 1).setValue(folderDriveUrl);
+
+  if (photos && typeof photos === "object") {
+    for (var sKey in photos) {
+      if (Object.prototype.hasOwnProperty.call(photos, sKey) && photos[sKey]) {
+        var pCol = ensureColumn(sheet, headers, getSlotHeaderAliases(sKey), mapSlotToHeaderName(sKey));
+        sheet.getRange(rowNum, pCol + 1).setValue(photos[sKey]);
       }
-      break;
     }
   }
 
+  if (dateColIdx !== -1) {
+    sheet.getRange(rowNum, dateColIdx + 1).setValue(Utilities.formatDate(new Date(), "Asia/Makassar", "yyyy-MM-dd HH:mm:ss"));
+  }
+
+  SpreadsheetApp.flush();
   return ContentService.createTextOutput(JSON.stringify({
     status: "success",
+    sheetUpdated: true,
+    matchedRow: rowNum,
+    spreadsheetUrl: ss.getUrl(),
     message: "Data unit berhasil disinkronkan ke Spreadsheet!"
   })).setMimeType(ContentService.MimeType.JSON);
 }

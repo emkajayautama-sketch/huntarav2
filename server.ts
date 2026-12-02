@@ -599,109 +599,158 @@ async function startServer() {
     }
   });
 
+  const SLOT_TO_SHEET_HEADER: Record<string, string> = {
+    foto0: "FOTO_0_DEPAN",
+    foto0_samping: "FOTO_0_SAMPING",
+    foto0_dalam: "FOTO_0_DALAM",
+    foto0_mck: "FOTO_0_MCK",
+    foto50: "FOTO_50_DEPAN",
+    foto50_samping: "FOTO_50_SAMPING",
+    foto50_dalam: "FOTO_50_DALAM",
+    foto50_mck: "FOTO_50_MCK",
+    foto100_1: "FOTO_100_DEPAN",
+    foto100_samping: "FOTO_100_SAMPING",
+    foto100_2: "FOTO_100_DALAM",
+    foto100_3: "FOTO_100_MCK",
+  };
+
+  function extractDriveFileId(rawUrl: unknown): string {
+    if (typeof rawUrl !== "string") return "";
+    const m = rawUrl.match(/\/d\/([a-zA-Z0-9_-]+)/) || rawUrl.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    return m && m[1] ? m[1] : "";
+  }
+
+  function extractSpreadsheetIdParam(raw: unknown): string {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    const m = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+    return m && m[1] ? m[1] : trimmed;
+  }
+
+  async function fetchSheetRowsFromGas(webhookUrl: string, spreadsheetId?: string) {
+    const targetUrl = spreadsheetId
+      ? `${webhookUrl}${webhookUrl.includes("?") ? "&" : "?"}spreadsheetId=${encodeURIComponent(spreadsheetId)}`
+      : webhookUrl;
+    const response = await fetch(targetUrl, {
+      method: "GET",
+      redirect: "follow",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(30000),
+    });
+    const text = await response.text();
+    const json = JSON.parse(text);
+    return { response, json };
+  }
+
   // API: Google Sheets Proxy — Pull rows via Apps Script doGet(e)
-  app.get('/api/sheets/pull', requireAuth, async (req, res) => {
+  app.get("/api/sheets/pull", requireAuth, async (req, res) => {
     const webhookUrl = resolveWebhookUrl(req.query.webhookUrl);
     if (!webhookUrl) {
       res.status(400).json({
-        status: 'error',
-        message: 'URL Webhook Google Apps Script tidak valid atau belum diatur (harus https://script.google.com/...).',
+        status: "error",
+        message: "URL Webhook Google Apps Script tidak valid atau belum diatur (harus https://script.google.com/...).",
       });
       return;
     }
 
+    const db = readDb();
+    const spreadsheetId = extractSpreadsheetIdParam(req.query.spreadsheetId || db.settings?.spreadsheetId);
+
     try {
-      const response = await fetch(webhookUrl, {
-        method: 'GET',
-        redirect: 'follow',
-        headers: { Accept: 'application/json' },
-      });
-      const text = await response.text();
+      let response: Response;
       let json: any;
       try {
-        json = JSON.parse(text);
-      } catch {
-        res.status(502).json({
-          status: 'error',
-          message:
-            'Respon Google Apps Script bukan JSON valid. Pastikan Web App di-deploy dengan akses "Anyone" (Siapa saja).',
-          rawSnippet: text.slice(0, 300),
-        });
-        return;
+        ({ response, json } = await fetchSheetRowsFromGas(webhookUrl, spreadsheetId));
+      } catch (err) {
+        if (err instanceof SyntaxError) {
+          res.status(502).json({
+            status: "error",
+            message:
+              "Respon Google Apps Script bukan JSON valid. Pastikan Web App di-deploy dengan akses \"Anyone\" (Siapa saja).",
+          });
+          return;
+        }
+        throw err;
       }
 
-      if (!response.ok || json?.status === 'error') {
+      if (!response.ok || json?.status === "error") {
         res.status(502).json({
-          status: 'error',
+          status: "error",
           message: json?.message || `Google Apps Script mengembalikan status HTTP ${response.status}`,
         });
         return;
       }
 
-      if (typeof json?.spreadsheetUrl === 'string' && json.spreadsheetUrl.trim()) {
-        const db = readDb();
+      if (typeof json?.spreadsheetUrl === "string" && json.spreadsheetUrl.trim()) {
+        const latestDb = readDb();
         const nextSpreadsheetId = json.spreadsheetUrl.trim();
         const nextSpreadsheetName =
-          typeof json?.spreadsheetName === 'string' ? json.spreadsheetName : db.settings.spreadsheetName;
+          typeof json?.spreadsheetName === "string" ? json.spreadsheetName : latestDb.settings.spreadsheetName;
         if (
-          db.settings.spreadsheetId !== nextSpreadsheetId ||
-          db.settings.spreadsheetName !== nextSpreadsheetName
+          latestDb.settings.spreadsheetId !== nextSpreadsheetId ||
+          latestDb.settings.spreadsheetName !== nextSpreadsheetName
         ) {
-          db.settings.spreadsheetId = nextSpreadsheetId;
-          db.settings.spreadsheetName = nextSpreadsheetName;
-          writeDb(db);
+          latestDb.settings.spreadsheetId = nextSpreadsheetId;
+          latestDb.settings.spreadsheetName = nextSpreadsheetName;
+          writeDb(latestDb);
         }
       }
 
       res.json(json);
     } catch (err) {
       res.status(502).json({
-        status: 'error',
-        message: `Gagal terhubung ke Google Sheets: ${err instanceof Error ? err.message : 'Network error'}`,
+        status: "error",
+        message: `Gagal terhubung ke Google Sheets: ${err instanceof Error ? err.message : "Network error"}`,
       });
     }
   });
 
   // API: Google Sheets & Drive Proxy — Upload photo via Apps Script doPost(e)
-  app.post('/api/sheets/upload-photo', requireAuth, async (req, res) => {
+  app.post("/api/sheets/upload-photo", requireAuth, async (req, res) => {
     const { webhookUrl: providedUrl, ...payload } = req.body || {};
     const webhookUrl = resolveWebhookUrl(providedUrl);
     if (!webhookUrl) {
       res.status(400).json({
-        status: 'error',
-        message: 'URL Webhook Google Apps Script tidak valid atau belum diatur.',
+        status: "error",
+        message: "URL Webhook Google Apps Script tidak valid atau belum diatur.",
       });
       return;
     }
 
     if (!payload.unitId || !payload.slotKey || !payload.dataUrl) {
       res.status(400).json({
-        status: 'error',
-        message: 'Parameter wajib (unitId, slotKey, dataUrl) tidak lengkap.',
+        status: "error",
+        message: "Parameter wajib (unitId, slotKey, dataUrl) tidak lengkap.",
       });
       return;
     }
 
     const db = readDb();
     const resolvedFolderId =
-      (typeof payload.targetFolderId === 'string' && payload.targetFolderId.trim()) ||
-      (typeof db.settings?.targetDriveFolderId === 'string' && db.settings.targetDriveFolderId.trim()) ||
+      (typeof payload.targetFolderId === "string" && payload.targetFolderId.trim()) ||
+      (typeof db.settings?.targetDriveFolderId === "string" && db.settings.targetDriveFolderId.trim()) ||
       EMBEDDED_DRIVE_FOLDER_ID;
+    const resolvedSpreadsheetId = extractSpreadsheetIdParam(payload.spreadsheetId || db.settings?.spreadsheetId);
 
     try {
       const response = await fetch(webhookUrl, {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        signal: AbortSignal.timeout(45000),
         body: JSON.stringify({
-          action: 'upload_photo',
+          action: "upload_photo",
           targetFolderId: resolvedFolderId,
+          spreadsheetId: resolvedSpreadsheetId,
           unitId: payload.unitId,
+          noBnba: payload.noBnba,
           slotKey: payload.slotKey,
           dataUrl: payload.dataUrl,
-          recipientName: payload.recipientName || '',
-          desa: payload.desa || '',
-          kecamatan: payload.kecamatan || '',
+          recipientName: payload.recipientName || "",
+          desa: payload.desa || "",
+          kecamatan: payload.kecamatan || "",
+          vendorName: payload.vendorName || "",
           progressPercent: payload.progressPercent ?? 0,
         }),
       });
@@ -712,14 +761,19 @@ async function startServer() {
         json = JSON.parse(text);
       } catch {
         res.status(502).json({
-          status: 'error',
-          message: 'Respon upload foto dari Google Apps Script tidak valid JSON.',
+          status: "error",
+          message: "Respon upload foto dari Google Apps Script tidak valid JSON.",
           rawSnippet: text.slice(0, 300),
         });
         return;
       }
 
-      if (json?.status === 'success' && typeof json?.spreadsheetUrl === 'string' && json.spreadsheetUrl.trim()) {
+      if (json?.status !== "success") {
+        res.status(502).json(json);
+        return;
+      }
+
+      if (typeof json?.spreadsheetUrl === "string" && json.spreadsheetUrl.trim()) {
         const latestDb = readDb();
         if (latestDb.settings.spreadsheetId !== json.spreadsheetUrl.trim()) {
           latestDb.settings.spreadsheetId = json.spreadsheetUrl.trim();
@@ -727,44 +781,112 @@ async function startServer() {
         }
       }
 
-      res.status(json?.status === 'success' ? 200 : 502).json(json);
+      // Post-upload verification against live Google Sheet row via doGet
+      let sheetVerified = json.sheetUpdated === true;
+      let latestSheetRows: any[] | undefined;
+      let warning: string | undefined;
+
+      try {
+        const verifyPull = await fetchSheetRowsFromGas(webhookUrl, resolvedSpreadsheetId);
+        if (verifyPull.json?.status === "success" && Array.isArray(verifyPull.json?.data)) {
+          const rows: any[] = verifyPull.json.data;
+          latestSheetRows = rows;
+          const expectedHeader = SLOT_TO_SHEET_HEADER[String(payload.slotKey)] || "";
+          const uploadedFileId =
+            extractDriveFileId(json.directThumbnailUrl) || extractDriveFileId(json.fileUrl);
+          const targetUnitNorm = String(payload.unitId || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+          const targetBnba = Number(payload.noBnba || 0);
+
+          const matchedRow = rows.find((r: any) => {
+            const rIdNorm = String(r.ID_UNIT || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+            if (targetUnitNorm && rIdNorm === targetUnitNorm) return true;
+            if (targetBnba > 0 && Number(r.NO_BNBA) === targetBnba) return true;
+            return false;
+          });
+
+          if (matchedRow && expectedHeader) {
+            const cellVal = String(matchedRow[expectedHeader] || "").trim();
+            const cellFileId = extractDriveFileId(cellVal);
+            if (
+              (uploadedFileId && cellFileId === uploadedFileId) ||
+              (cellVal && (cellVal === json.directThumbnailUrl || cellVal === json.fileUrl))
+            ) {
+              sheetVerified = true;
+            } else {
+              sheetVerified = false;
+              const wrongRow = uploadedFileId
+                ? rows.find((r: any) => extractDriveFileId(String(r[expectedHeader] || "")) === uploadedFileId)
+                : null;
+              if (wrongRow) {
+                warning = `Foto masuk ke Drive, tetapi Apps Script menulis link ke baris ${wrongRow.ID_UNIT || "lain"} bukan ${payload.unitId}. Salin & Deploy Versi Baru kode Apps Script v2.1 di menu Google Sheets & Drive.`;
+              } else {
+                warning = `Foto berhasil masuk ke Google Drive, namun link belum terdaftar di kolom ${expectedHeader} baris ${payload.unitId} pada Google Sheet. Pastikan Apps Script sudah di-update & Deploy Versi Baru (v2.1).`;
+              }
+            }
+          } else if (!matchedRow) {
+            sheetVerified = false;
+            warning = `Foto berhasil masuk ke Google Drive, tetapi baris unit ${payload.unitId} belum ditemukan di Google Sheet. Update Apps Script ke v2.1 agar baris baru otomatis ditambahkan.`;
+          }
+        }
+      } catch {
+        // Keep Apps Script reported status if verification GET fails transiently
+      }
+
+      res.status(200).json({
+        ...json,
+        sheetVerified,
+        warning,
+        latestSheetRows,
+      });
     } catch (err) {
       res.status(502).json({
-        status: 'error',
-        message: `Gagal mengirim foto ke Google Drive/Spreadsheet: ${err instanceof Error ? err.message : 'Network error'}`,
+        status: "error",
+        message: `Gagal mengirim foto ke Google Drive/Spreadsheet: ${err instanceof Error ? err.message : "Network error"}`,
       });
     }
   });
 
   // API: Google Sheets Proxy — Sync unit metadata via Apps Script doPost(e)
-  app.post('/api/sheets/sync-unit', requireAuth, async (req, res) => {
+  app.post("/api/sheets/sync-unit", requireAuth, async (req, res) => {
     const { webhookUrl: providedUrl, ...payload } = req.body || {};
     const webhookUrl = resolveWebhookUrl(providedUrl);
     if (!webhookUrl) {
       res.status(400).json({
-        status: 'error',
-        message: 'URL Webhook Google Apps Script tidak valid atau belum diatur.',
+        status: "error",
+        message: "URL Webhook Google Apps Script tidak valid atau belum diatur.",
       });
       return;
     }
 
     if (!payload.unitId) {
-      res.status(400).json({ status: 'error', message: 'unitId wajib diisi.' });
+      res.status(400).json({ status: "error", message: "unitId wajib diisi." });
       return;
     }
 
+    const db = readDb();
+    const resolvedSpreadsheetId = extractSpreadsheetIdParam(payload.spreadsheetId || db.settings?.spreadsheetId);
+
     try {
       const response = await fetch(webhookUrl, {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        signal: AbortSignal.timeout(30000),
         body: JSON.stringify({
-          action: 'sync_unit',
+          action: "sync_unit",
+          spreadsheetId: resolvedSpreadsheetId,
           unitId: payload.unitId,
+          noBnba: payload.noBnba,
+          recipientName: payload.recipientName || "",
+          desa: payload.desa || "",
+          kecamatan: payload.kecamatan || "",
+          vendorName: payload.vendorName || "",
           progressPercent: payload.progressPercent,
           statusTagihan: payload.statusTagihan,
           perubahanDenah: payload.perubahanDenah,
           keteranganDenah: payload.keteranganDenah,
+          folderDriveUrl: payload.folderDriveUrl || "",
+          photos: payload.photos,
         }),
       });
 
@@ -774,18 +896,18 @@ async function startServer() {
         json = JSON.parse(text);
       } catch {
         res.status(502).json({
-          status: 'error',
-          message: 'Respon sync_unit dari Google Apps Script tidak valid JSON.',
+          status: "error",
+          message: "Respon sync_unit dari Google Apps Script tidak valid JSON.",
           rawSnippet: text.slice(0, 300),
         });
         return;
       }
 
-      res.status(json?.status === 'success' ? 200 : 502).json(json);
+      res.status(json?.status === "success" ? 200 : 502).json(json);
     } catch (err) {
       res.status(502).json({
-        status: 'error',
-        message: `Gagal sinkronisasi unit ke Google Sheets: ${err instanceof Error ? err.message : 'Network error'}`,
+        status: "error",
+        message: `Gagal sinkronisasi unit ke Google Sheets: ${err instanceof Error ? err.message : "Network error"}`,
       });
     }
   });

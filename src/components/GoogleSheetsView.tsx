@@ -685,10 +685,10 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               belum ada).
             </li>
             <li>
-              Klik menu <strong>Ekstensi &gt; Apps Script</strong>, hapus kode lama, lalu tempel kode lengkap di bawah.
+              Klik menu <strong>Ekstensi &gt; Apps Script</strong>, hapus kode lama, lalu tempel kode lengkap v2.1 di bawah (memperbaiki pencocokan baris unit &amp; otomatis membuat baris baru jika unit belum ada di Sheet).
             </li>
             <li>
-              Klik tombol <strong>Terapkan (Deploy) &gt; Penerapan Baru &gt; Aplikasi Web</strong>.
+              Jika baru pertama kali: klik <strong>Terapkan (Deploy) &gt; Penerapan Baru &gt; Aplikasi Web</strong>. Jika memperbarui script yang sudah ada: klik <strong>Terapkan &gt; Kelola penerapan &gt; ikon Edit (pensil) &gt; pilih &ldquo;Versi baru&rdquo; &gt; Terapkan</strong> agar URL <code>/exec</code> tetap sama.
             </li>
             <li>
               Atur <em>Jalankan sebagai</em>: <strong>Saya</strong> dan <em>Yang memiliki akses</em>:{' '}

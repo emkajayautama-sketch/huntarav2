@@ -407,7 +407,7 @@ export default function App() {
 
     setIsPullingSheets(true);
     try {
-      const res = await api.pullGoogleSheets(webhookUrl);
+      const res = await api.pullGoogleSheets(webhookUrl, currentDb.settings.spreadsheetId);
       const rows = Array.isArray(res.data) ? res.data : [];
       setSheetRows(rows);
 
@@ -486,29 +486,39 @@ export default function App() {
     }
   }, [db, notify, persistState]);
 
-  const handleUploadSlotToGoogleSheet = async (unit: Unit, slotKey: DocSlotKey, dataUrl: string) => {
+  const handleUploadSlotToGoogleSheet = async (
+    unit: Unit,
+    slotKey: DocSlotKey,
+    dataUrl: string
+  ): Promise<{ ok: boolean; sheetVerified: boolean }> => {
     const initialDb = dbRef.current || db;
-    if (!initialDb) return;
+    if (!initialDb) return { ok: false, sheetVerified: false };
+    const vendorName = initialDb.vendors.find((v) => v.id === unit.vendorId)?.nama || '';
     try {
       const res = await api.uploadPhotoToGoogleSheet({
         webhookUrl: initialDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL,
         targetFolderId: initialDb.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID,
+        spreadsheetId: initialDb.settings.spreadsheetId,
         unitId: unit.id,
+        noBnba: unit.noBnba,
         slotKey,
         dataUrl,
         recipientName: unit.nama,
         desa: unit.desa,
         kecamatan: unit.kecamatan,
+        vendorName,
         progressPercent: unit.progres,
       });
 
+      const resolvedPhotoUrl = res.directThumbnailUrl || res.fileUrl || '';
       const latestDb = dbRef.current || initialDb;
       const nextUnits = latestDb.units.map((u) => {
         if (u.id !== unit.id) return u;
         return {
           ...u,
-          ...unit,
-          [slotKey]: res.directThumbnailUrl || unit[slotKey],
+          progres: Math.max(Number(u.progres) || 0, Number(unit.progres) || 0),
+          koordinatGps: unit.koordinatGps || u.koordinatGps,
+          [slotKey]: resolvedPhotoUrl || u[slotKey] || unit[slotKey],
           folderDriveUrl: res.folderUrl || u.folderDriveUrl,
           tanggalUpdateSheet: new Date().toISOString().slice(0, 10),
         };
@@ -520,29 +530,72 @@ export default function App() {
           : latestDb.settings,
         units: nextUnits,
       });
-      notify('Foto tersimpan ke Google Drive & link masuk ke Google Spreadsheet!', 'success');
+
+      if (Array.isArray(res.latestSheetRows)) {
+        setSheetRows(res.latestSheetRows);
+        setLastSheetSync(
+          `${getTodayIndonesian()} ${new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}`
+        );
+      }
+
+      if (res.sheetVerified === false || res.unverifiedCors) {
+        notify(
+          res.warning ||
+            res.message ||
+            'Foto masuk ke folder Drive, namun link belum tercatat di Google Sheet. Periksa/update Kode Apps Script.',
+          'error'
+        );
+        return { ok: true, sheetVerified: false };
+      }
+
+      notify('Foto tersimpan ke Google Drive & link terdaftar di Google Spreadsheet!', 'success');
+      return { ok: true, sheetVerified: true };
     } catch (err) {
       notify(
-        `Foto tersimpan lokal, namun gagal kirim ke Google Sheet: ${
+        `Foto tersimpan lokal, namun gagal kirim ke Google Drive/Sheet: ${
           err instanceof Error ? err.message : 'Network error'
         }`,
         'error'
       );
+      return { ok: false, sheetVerified: false };
     }
+  };
+
+  const buildUnitSyncPayload = (currentDb: DatabaseState, unit: Unit) => {
+    const vendorName = currentDb.vendors.find((v) => v.id === unit.vendorId)?.nama || '';
+    const photos: Record<string, string> = {};
+    for (const slot of DOC_SLOTS) {
+      const val = unit[slot.key];
+      if (typeof val === 'string' && /^https?:\/\//i.test(val.trim())) {
+        photos[slot.key] = val.trim();
+      }
+    }
+    return {
+      webhookUrl: currentDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL,
+      spreadsheetId: currentDb.settings.spreadsheetId,
+      unitId: unit.id,
+      noBnba: unit.noBnba,
+      recipientName: unit.nama,
+      desa: unit.desa,
+      kecamatan: unit.kecamatan,
+      vendorName,
+      progressPercent: unit.progres,
+      statusTagihan: unit.statusTagihan,
+      perubahanDenah: unit.perubahanDenah,
+      keteranganDenah: unit.keteranganDenah,
+      folderDriveUrl: unit.folderDriveUrl,
+      photos,
+    };
   };
 
   const handleSyncSingleUnitToSheet = async (unit: Unit) => {
     const currentDb = dbRef.current || db;
     if (!currentDb) return;
     try {
-      await api.syncUnitToGoogleSheet({
-        webhookUrl: currentDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL,
-        unitId: unit.id,
-        progressPercent: unit.progres,
-        statusTagihan: unit.statusTagihan,
-        perubahanDenah: unit.perubahanDenah,
-        keteranganDenah: unit.keteranganDenah,
-      });
+      await api.syncUnitToGoogleSheet(buildUnitSyncPayload(currentDb, unit));
       notify(`Unit #${unit.noBnba} (${unit.nama}) berhasil disinkronkan ke Google Spreadsheet.`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal sinkron ke Google Sheet', 'error');
@@ -550,18 +603,12 @@ export default function App() {
   };
 
   const handlePushUnitsToSheets = async (targetUnits: Unit[]) => {
-    if (!db) return;
+    const currentDb = dbRef.current || db;
+    if (!currentDb) return;
     let ok = 0;
     for (const u of targetUnits) {
       try {
-        await api.syncUnitToGoogleSheet({
-          webhookUrl: db.settings.webhookUrl,
-          unitId: u.id,
-          progressPercent: u.progres,
-          statusTagihan: u.statusTagihan,
-          perubahanDenah: u.perubahanDenah,
-          keteranganDenah: u.keteranganDenah,
-        });
+        await api.syncUnitToGoogleSheet(buildUnitSyncPayload(currentDb, u));
         ok++;
       } catch {
         // continue batch

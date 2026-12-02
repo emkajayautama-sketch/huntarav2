@@ -70,11 +70,22 @@ export interface SheetPhotoUploadResponse {
   spreadsheetUrl?: string;
   unitId?: string;
   slotKey?: string;
+  sheetUpdated?: boolean;
+  sheetVerified?: boolean;
+  matchedRow?: number;
+  columnHeader?: string;
+  warning?: string;
+  latestSheetRows?: GoogleSheetRow[];
+  unverifiedCors?: boolean;
 }
 
 export interface SheetSyncUnitResponse {
   status: 'success' | 'error';
   message?: string;
+  sheetUpdated?: boolean;
+  matchedRow?: number;
+  spreadsheetUrl?: string;
+  unverifiedCors?: boolean;
 }
 
 function stripUserCredentials(user: UserAccount): UserAccount {
@@ -366,20 +377,30 @@ export const api = {
     return { ok: true, url: dataUrl };
   },
 
-  async pullGoogleSheets(webhookUrl?: string): Promise<SheetPullResponse> {
+  async pullGoogleSheets(webhookUrl?: string, spreadsheetId?: string): Promise<SheetPullResponse> {
     const effectiveUrl = (webhookUrl || '').trim() || DEFAULT_WEBHOOK_URL;
-    const qs = `?webhookUrl=${encodeURIComponent(effectiveUrl)}`;
+    const params = new URLSearchParams({ webhookUrl: effectiveUrl });
+    if (spreadsheetId && spreadsheetId.trim()) {
+      params.set('spreadsheetId', spreadsheetId.trim());
+    }
+    const qs = `?${params.toString()}`;
     try {
       const proxyRes = await tryJsonFetch<SheetPullResponse>(`/api/sheets/pull${qs}`);
       if (proxyRes) {
         if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Apps Script error');
         return proxyRes;
       }
-    } catch {
-      // Fallback to direct Apps Script call below
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        throw err;
+      }
+      // Fallback to direct Apps Script call below only if backend is unavailable
     }
 
-    const directRes = await fetch(effectiveUrl, { method: 'GET' });
+    const directUrl = spreadsheetId?.trim()
+      ? `${effectiveUrl}${effectiveUrl.includes('?') ? '&' : '?'}spreadsheetId=${encodeURIComponent(spreadsheetId.trim())}`
+      : effectiveUrl;
+    const directRes = await fetch(directUrl, { method: 'GET' });
     const text = await directRes.text();
     let json: SheetPullResponse;
     try {
@@ -398,12 +419,15 @@ export const api = {
   async uploadPhotoToGoogleSheet(payload: {
     webhookUrl?: string;
     targetFolderId?: string;
+    spreadsheetId?: string;
     unitId: string;
+    noBnba?: number;
     slotKey: string;
     dataUrl: string;
     recipientName: string;
     desa: string;
     kecamatan: string;
+    vendorName?: string;
     progressPercent: number;
   }): Promise<SheetPhotoUploadResponse> {
     const effectiveUrl = (payload.webhookUrl || '').trim() || DEFAULT_WEBHOOK_URL;
@@ -423,19 +447,25 @@ export const api = {
         if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Gagal upload foto');
         return proxyRes;
       }
-    } catch {
-      // Fallback to direct Apps Script call below
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        throw err;
+      }
+      // Fallback to direct Apps Script call below only if backend proxy is unavailable
     }
 
     const bodyStr = JSON.stringify({
       action: 'upload_photo',
       targetFolderId: effectiveFolderId,
+      spreadsheetId: payload.spreadsheetId || '',
       unitId: payload.unitId,
+      noBnba: payload.noBnba,
       slotKey: payload.slotKey,
       dataUrl: payload.dataUrl,
       recipientName: payload.recipientName,
       desa: payload.desa,
       kecamatan: payload.kecamatan,
+      vendorName: payload.vendorName || '',
       progressPercent: payload.progressPercent,
     });
 
@@ -448,7 +478,10 @@ export const api = {
       const json = (await directRes.json()) as SheetPhotoUploadResponse;
       if (json.status === 'error') throw new Error(json.message || 'Gagal upload foto');
       return json;
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && !/fetch|network|cors|json/i.test(err.message)) {
+        throw err;
+      }
       await fetch(effectiveUrl, {
         method: 'POST',
         mode: 'no-cors',
@@ -457,18 +490,28 @@ export const api = {
       });
       return {
         status: 'success',
-        message: 'Foto terkirim ke Google Apps Script.',
+        unverifiedCors: true,
+        sheetVerified: false,
+        message: 'Permintaan terkirim melalui mode browser (CORS). Klik "Tarik Google Sheet" untuk memastikan link masuk ke baris unit.',
       };
     }
   },
 
   async syncUnitToGoogleSheet(payload: {
     webhookUrl?: string;
+    spreadsheetId?: string;
     unitId: string;
+    noBnba?: number;
+    recipientName?: string;
+    desa?: string;
+    kecamatan?: string;
+    vendorName?: string;
     progressPercent: number;
     statusTagihan: string;
     perubahanDenah?: boolean;
     keteranganDenah?: string;
+    folderDriveUrl?: string;
+    photos?: Record<string, string>;
   }): Promise<SheetSyncUnitResponse> {
     const effectiveUrl = (payload.webhookUrl || '').trim() || DEFAULT_WEBHOOK_URL;
 
@@ -485,17 +528,28 @@ export const api = {
         if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Gagal sinkronisasi unit');
         return proxyRes;
       }
-    } catch {
-      // Fallback to direct Apps Script call below
+    } catch (err) {
+      if (err instanceof ApiHttpError) {
+        throw err;
+      }
+      // Fallback to direct Apps Script call below only if backend proxy is unavailable
     }
 
     const bodyStr = JSON.stringify({
       action: 'sync_unit',
+      spreadsheetId: payload.spreadsheetId || '',
       unitId: payload.unitId,
+      noBnba: payload.noBnba,
+      recipientName: payload.recipientName || '',
+      desa: payload.desa || '',
+      kecamatan: payload.kecamatan || '',
+      vendorName: payload.vendorName || '',
       progressPercent: payload.progressPercent,
       statusTagihan: payload.statusTagihan,
       perubahanDenah: payload.perubahanDenah,
       keteranganDenah: payload.keteranganDenah,
+      folderDriveUrl: payload.folderDriveUrl || '',
+      photos: payload.photos,
     });
 
     try {
@@ -514,7 +568,11 @@ export const api = {
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: bodyStr,
       });
-      return { status: 'success', message: 'Unit terkirim ke Google Apps Script.' };
+      return {
+        status: 'success',
+        unverifiedCors: true,
+        message: 'Unit terkirim melalui mode browser (CORS).',
+      };
     }
   },
 

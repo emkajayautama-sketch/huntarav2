@@ -22,7 +22,11 @@ interface QuickPhotoModalProps {
   unit: Unit;
   onClose: () => void;
   onUpdateUnit: (updated: Unit, syncMessage?: string) => Promise<void>;
-  onUploadSlotToGoogleSheet: (unit: Unit, slotKey: DocSlotKey, dataUrl: string) => Promise<void>;
+  onUploadSlotToGoogleSheet: (
+    unit: Unit,
+    slotKey: DocSlotKey,
+    dataUrl: string
+  ) => Promise<{ ok: boolean; sheetVerified: boolean }>;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -135,25 +139,34 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
     });
 
     if (localSlots.length === 0) {
-      onNotify('Tidak ada foto lokal baru yang perlu dikirim ke Google Drive.', 'info');
+      onNotify('Semua foto yang ada sudah berupa link Google Drive. Klik "Sinkron Sheet" di daftar unit jika ingin memperbarui baris Sheet.', 'info');
       return;
     }
 
     setSyncingAll(true);
-    let successCount = 0;
+    let driveCount = 0;
+    let sheetCount = 0;
     try {
       for (const s of localSlots) {
         const val = unit[s.key];
         if (typeof val === 'string') {
-          try {
-            await onUploadSlotToGoogleSheet(unit, s.key, val);
-            successCount++;
-          } catch {
-            // continue remaining slots
+          const result = await onUploadSlotToGoogleSheet(unit, s.key, val);
+          if (result.ok) {
+            driveCount++;
+            if (result.sheetVerified) sheetCount++;
           }
         }
       }
-      onNotify(`Selesai mengirim ${successCount}/${localSlots.length} foto ke Google Drive & Spreadsheet.`, 'success');
+      if (sheetCount === localSlots.length) {
+        onNotify(`Selesai! ${sheetCount}/${localSlots.length} foto masuk ke Google Drive & terdaftar di Spreadsheet.`, 'success');
+      } else if (driveCount > 0) {
+        onNotify(
+          `${driveCount}/${localSlots.length} foto masuk Google Drive, ${sheetCount}/${localSlots.length} terverifikasi di Sheet. Pastikan Apps Script sudah versi v2.1.`,
+          'error'
+        );
+      } else {
+        onNotify('Gagal mengirim foto lokal ke Google Drive & Sheet.', 'error');
+      }
     } finally {
       setSyncingAll(false);
     }
@@ -362,9 +375,27 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
                   </div>
 
                   {/* Clean Compact Bar Below Photo */}
-                  <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-3.5 py-2.5">
-                    <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-3.5 py-2.5">
+                    <div className="min-w-0 flex items-center gap-2">
                       <div className="truncate text-xs font-semibold text-slate-900">{slot.angle}</div>
+                      {currentUrl && (
+                        typeof currentUrl === 'string' && /^https?:\/\//i.test(currentUrl) ? (
+                          <a
+                            href={currentUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Foto tersimpan di Google Drive"
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 shrink-0"
+                          >
+                            <span>Drive</span>
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                            Lokal
+                          </span>
+                        )
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
