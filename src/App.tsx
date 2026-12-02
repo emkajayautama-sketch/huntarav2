@@ -1,0 +1,1171 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Building2,
+  CheckCircle2,
+  CreditCard,
+  FileSpreadsheet,
+  Home,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Printer,
+  RefreshCw,
+  ShieldCheck,
+  User,
+  X,
+} from 'lucide-react';
+import {
+  ActiveTab,
+  AppSettings,
+  Batch,
+  DatabaseState,
+  DOC_SLOTS,
+  DocSlotKey,
+  GoogleSheetRow,
+  PrintConfig,
+  RabItem,
+  SecurityConfig,
+  SecurityEventItem,
+  Unit,
+  UserAccount,
+  Vendor,
+} from './types/huntara';
+import { api, ApiHttpError, LoginResponse } from './services/api';
+import {
+  DEFAULT_DRIVE_FOLDER_ID,
+  DEFAULT_SPREADSHEET_URL,
+  DEFAULT_WEBHOOK_URL,
+  getTodayIndonesian,
+  normalizeDriveImageUrl,
+  parseSheetProgressPercent,
+} from './utils/formatters';
+import { DashboardView } from './components/DashboardView';
+import { UnitsView } from './components/UnitsView';
+import { GoogleSheetsView } from './components/GoogleSheetsView';
+import { BatchesView } from './components/BatchesView';
+import { PrintCenterView } from './components/PrintCenterView';
+import { VendorsView } from './components/VendorsView';
+import { SecurityCenterView } from './components/SecurityCenterView';
+import { QuickPhotoModal } from './components/QuickPhotoModal';
+import { UnitModal } from './components/UnitModal';
+import { AuthModal } from './components/AuthModal';
+import { LoginView } from './components/LoginView';
+
+interface ToastState {
+  id: number;
+  message: string;
+  type: 'success' | 'error' | 'info';
+}
+
+export default function App() {
+  const [db, setDb] = useState<DatabaseState | null>(null);
+  const dbRef = useRef<DatabaseState | null>(null);
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [selectedVendorId, setSelectedVendorId] = useState<string>('vendor-emka-utama');
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Filters passed from Dashboard click -> UnitsView
+  const [unitsInitKec, setUnitsInitKec] = useState<string>('ALL');
+  const [unitsInitDesa, setUnitsInitDesa] = useState<string>('ALL');
+
+  // Google Sheets state
+  const [sheetRows, setSheetRows] = useState<GoogleSheetRow[]>([]);
+  const [lastSheetSync, setLastSheetSync] = useState<string | null>(null);
+  const [isPullingSheets, setIsPullingSheets] = useState(false);
+
+  // Modals
+  const [quickPhotoUnitId, setQuickPhotoUnitId] = useState<string | null>(null);
+  const [editingUnit, setEditingUnit] = useState<{ open: boolean; unit: Unit | null }>({
+    open: false,
+    unit: null,
+  });
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const [securityConfig, setSecurityConfig] = useState<SecurityConfig>(() => {
+    try {
+      const saved = localStorage.getItem('sim_huntara_security_cfg_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<SecurityConfig>;
+        return {
+          blockRightClick: parsed.blockRightClick ?? true,
+          blockDevShortcuts: parsed.blockDevShortcuts ?? true,
+          protectImageDrag: parsed.protectImageDrag ?? true,
+          maskSensitiveNik: parsed.maskSensitiveNik ?? true,
+        };
+      }
+    } catch {
+      // Ignore storage access failure
+    }
+    return {
+      blockRightClick: true,
+      blockDevShortcuts: true,
+      protectImageDrag: true,
+      maskSensitiveNik: true,
+    };
+  });
+  const [blockedAttempts, setBlockedAttempts] = useState(0);
+  const [securityEvents, setSecurityEvents] = useState<SecurityEventItem[]>(() => [
+    {
+      id: `sec-init-${Date.now()}`,
+      timestamp: new Date().toLocaleTimeString('id-ID'),
+      source: 'CLIENT',
+      type: 'POLICY_UPDATE',
+      severity: 'INFO',
+      message: 'Proteksi klik kanan global, pengaman shortcut, dan firewall API aktif otomatis.',
+    },
+  ]);
+  const lastBlockToastRef = useRef<number>(0);
+
+  const [printConfig, setPrintConfig] = useState<PrintConfig>({
+    mode: 'DESA',
+    batchId: '',
+    vendorId: 'vendor-emka-utama',
+    kecamatan: 'ALL',
+    desa: 'ALL',
+    singleUnitId: '',
+    docType: 'DOKUMENTASI',
+    taxMode: 'DPP',
+    showInvoiceTaxNumbers: true,
+    overrideNoInvoice: '',
+    overrideTglInvoice: '',
+    overrideNoSpp: '',
+    overrideTglSpp: '',
+    overrideNoSps: '',
+    overrideTglSps: '',
+    overrideTglCover: '',
+  });
+
+  const notify = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
+    const id = Date.now();
+    setToast({ id, message, type });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.id === id ? null : prev));
+    }, 4500);
+  }, []);
+
+  const logSecurityEvent = useCallback(
+    (event: Omit<SecurityEventItem, 'id' | 'timestamp'>) => {
+      const item: SecurityEventItem = {
+        ...event,
+        id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toLocaleTimeString('id-ID'),
+      };
+      setSecurityEvents((prev) => [item, ...prev].slice(0, 60));
+    },
+    []
+  );
+
+  const updateSecurityConfig = useCallback(
+    (partial: Partial<SecurityConfig>) => {
+      setSecurityConfig((prev) => {
+        const next = { ...prev, ...partial };
+        try {
+          localStorage.setItem('sim_huntara_security_cfg_v1', JSON.stringify(next));
+        } catch {
+          // Ignore storage error
+        }
+        return next;
+      });
+      logSecurityEvent({
+        source: 'CLIENT',
+        type: 'POLICY_UPDATE',
+        severity: 'INFO',
+        message: 'Kebijakan proteksi browser diperbarui oleh pengguna.',
+      });
+    },
+    [logSecurityEvent]
+  );
+
+  useEffect(() => {
+    const handleContextMenu = (e: MouseEvent) => {
+      if (!securityConfig.blockRightClick) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setBlockedAttempts((c) => c + 1);
+      logSecurityEvent({
+        source: 'CLIENT',
+        type: 'CONTEXT_MENU_BLOCKED',
+        severity: 'WARNING',
+        message: 'Percobaan klik kanan (context menu) diblokir oleh kebijakan keamanan.',
+      });
+      const now = Date.now();
+      if (now - lastBlockToastRef.current > 2200) {
+        lastBlockToastRef.current = now;
+        notify('Klik kanan dinonaktifkan oleh Kebijakan Keamanan Siber SIM-HUNTARA.', 'info');
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!securityConfig.blockDevShortcuts) return;
+      const rawKey = typeof e.key === 'string' ? e.key : '';
+      if (!rawKey) return;
+      const key = rawKey.toUpperCase();
+      const ctrlOrMeta = e.ctrlKey || e.metaKey;
+      const isF12 = rawKey === 'F12';
+      const isViewSource = ctrlOrMeta && key === 'U';
+      const isDevTools = ctrlOrMeta && e.shiftKey && ['I', 'J', 'C'].includes(key);
+
+      if (isF12 || isViewSource || isDevTools) {
+        e.preventDefault();
+        e.stopPropagation();
+        setBlockedAttempts((c) => c + 1);
+        logSecurityEvent({
+          source: 'CLIENT',
+          type: 'SHORTCUT_BLOCKED',
+          severity: 'WARNING',
+          message: `Shortcut inspeksi (${isF12 ? 'F12' : ctrlOrMeta && key === 'U' ? 'Ctrl+U' : `Ctrl+Shift+${key}`}) diblokir.`,
+        });
+        const now = Date.now();
+        if (now - lastBlockToastRef.current > 2200) {
+          lastBlockToastRef.current = now;
+          notify('Shortcut inspeksi halaman dinonaktifkan oleh kebijakan keamanan.', 'info');
+        }
+      }
+    };
+
+    const handleDragStart = (e: DragEvent) => {
+      if (!securityConfig.protectImageDrag) return;
+      const target = e.target as HTMLElement | null;
+      if (target && target.tagName === 'IMG') {
+        e.preventDefault();
+      }
+    };
+
+    window.addEventListener('contextmenu', handleContextMenu, { capture: true });
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    window.addEventListener('dragstart', handleDragStart, { capture: true });
+    return () => {
+      window.removeEventListener('contextmenu', handleContextMenu, { capture: true });
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+      window.removeEventListener('dragstart', handleDragStart, { capture: true });
+    };
+  }, [securityConfig, logSecurityEvent, notify]);
+
+  const loadAppDatabase = useCallback(
+    async (user: UserAccount) => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const data = await api.loadState();
+        if (!data.settings.webhookUrl) {
+          data.settings.webhookUrl = DEFAULT_WEBHOOK_URL;
+        }
+        if (!data.settings.targetDriveFolderId) {
+          data.settings.targetDriveFolderId = DEFAULT_DRIVE_FOLDER_ID;
+        }
+        if (!data.settings.spreadsheetId) {
+          data.settings.spreadsheetId = DEFAULT_SPREADSHEET_URL;
+        }
+        dbRef.current = data;
+        setDb(data);
+        if (user.role === 'vendor' && user.vendorId) {
+          setSelectedVendorId(user.vendorId);
+          setPrintConfig((prev) => ({
+            ...prev,
+            vendorId: user.vendorId,
+            batchId: data.batches[0]?.id || '',
+            singleUnitId: data.units[0]?.id || '',
+          }));
+        } else if (data.vendors.length > 0) {
+          setSelectedVendorId(data.vendors[0].id);
+          setPrintConfig((prev) => ({
+            ...prev,
+            vendorId: data.vendors[0].id,
+            batchId: data.batches[0]?.id || '',
+            singleUnitId: data.units[0]?.id || '',
+          }));
+        }
+      } catch (err) {
+        if (err instanceof ApiHttpError && err.unauthorized) {
+          setSessionToken(null);
+          setCurrentUser(null);
+          setDb(null);
+          notify('Sesi berakhir. Silakan login kembali.', 'error');
+        } else {
+          setLoadError(err instanceof Error ? err.message : 'Gagal memuat aplikasi');
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  const handleLoginSuccess = useCallback(
+    (result: LoginResponse) => {
+      setSessionToken(result.token);
+      setCurrentUser(result.user);
+      setActiveTab('dashboard');
+      logSecurityEvent({
+        source: 'SERVER',
+        type: 'LOGIN_SUCCESS',
+        severity: 'INFO',
+        message: `Otentikasi berhasil untuk ${result.user.nama} (${result.user.username}).`,
+      });
+      notify(`Selamat datang, ${result.user.nama}!`, 'success');
+      void loadAppDatabase(result.user);
+    },
+    [loadAppDatabase, logSecurityEvent, notify]
+  );
+
+  const handleLogout = useCallback(
+    async (reason?: string) => {
+      await api.logout();
+      setSessionToken(null);
+      setCurrentUser(null);
+      setDb(null);
+      setShowAuthModal(false);
+      setMobileMenuOpen(false);
+      logSecurityEvent({
+        source: 'CLIENT',
+        type: 'LOGOUT',
+        severity: 'INFO',
+        message: reason || 'Sesi pengguna dikunci dan keluar ke gerbang login.',
+      });
+      notify(reason || 'Sesi dikunci. Silakan masuk kembali untuk mengakses data.', 'info');
+    },
+    [logSecurityEvent, notify]
+  );
+
+  // Automatic idle session lock after 30 minutes of inactivity
+  useEffect(() => {
+    if (!sessionToken) return;
+    const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+    let timer = window.setTimeout(() => {
+      void handleLogout('Sesi dikunci otomatis karena tidak ada aktivitas selama 30 menit.');
+    }, IDLE_TIMEOUT_MS);
+
+    let lastReset = Date.now();
+    const resetTimer = () => {
+      const now = Date.now();
+      if (now - lastReset < 10_000) return;
+      lastReset = now;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void handleLogout('Sesi dikunci otomatis karena tidak ada aktivitas selama 30 menit.');
+      }, IDLE_TIMEOUT_MS);
+    };
+
+    const events: Array<keyof WindowEventMap> = ['mousemove', 'keydown', 'click', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [sessionToken, handleLogout]);
+
+  const persistState = useCallback(
+    async (nextDb: DatabaseState, toastMsg?: string) => {
+      dbRef.current = nextDb;
+      setDb(nextDb);
+      try {
+        await api.saveState({
+          settings: nextDb.settings,
+          vendors: nextDb.vendors,
+          units: nextDb.units,
+          batches: nextDb.batches,
+          users: nextDb.users,
+        });
+        if (toastMsg) notify(toastMsg, 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gagal menyimpan perubahan', 'error');
+      }
+    },
+    [notify]
+  );
+
+  const scopedUnits = useMemo(() => {
+    if (!db) return [];
+    if (currentUser?.role === 'vendor' && currentUser.vendorId) {
+      return db.units.filter((u) => u.vendorId === currentUser.vendorId);
+    }
+    if (selectedVendorId === 'ALL') return db.units;
+    return db.units.filter((u) => u.vendorId === selectedVendorId);
+  }, [db, currentUser, selectedVendorId]);
+
+  const scopedBatches = useMemo(() => {
+    if (!db) return [];
+    if (currentUser?.role === 'vendor' && currentUser.vendorId) {
+      return db.batches.filter((b) => b.vendorId === currentUser.vendorId);
+    }
+    if (selectedVendorId === 'ALL') return db.batches;
+    return db.batches.filter((b) => b.vendorId === selectedVendorId);
+  }, [db, currentUser, selectedVendorId]);
+
+  const handlePullGoogleSheets = useCallback(async () => {
+    const currentDb = dbRef.current || db;
+    if (!currentDb) return;
+    const webhookUrl = currentDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL;
+
+    setIsPullingSheets(true);
+    try {
+      const res = await api.pullGoogleSheets(webhookUrl);
+      const rows = Array.isArray(res.data) ? res.data : [];
+      setSheetRows(rows);
+
+      let updatedCount = 0;
+      const latestDb = dbRef.current || currentDb;
+      const nextUnits = latestDb.units.map((u) => {
+        const matched = rows.find(
+          (r) => String(r.ID_UNIT || '').trim().toLowerCase() === u.id.trim().toLowerCase()
+        );
+        if (!matched) return u;
+
+        let changed = false;
+        const nextUnit: Unit = { ...u };
+
+        for (const slot of DOC_SLOTS) {
+          const sheetVal = matched[slot.sheetHeader];
+          const normalized = normalizeDriveImageUrl(sheetVal);
+          if (
+            normalized &&
+            normalized !== nextUnit[slot.key] &&
+            !String(nextUnit[slot.key] || '').startsWith('data:image/')
+          ) {
+            nextUnit[slot.key] = normalized;
+            changed = true;
+          }
+        }
+
+        const parsedProg = parseSheetProgressPercent(matched.PROGRES_PERSEN);
+        if (parsedProg !== null && parsedProg > (nextUnit.progres || 0)) {
+          nextUnit.progres = parsedProg;
+          changed = true;
+        }
+
+        if (matched.FOLDER_GOOGLE_DRIVE && typeof matched.FOLDER_GOOGLE_DRIVE === 'string') {
+          const folderUrl = matched.FOLDER_GOOGLE_DRIVE.trim();
+          if (folderUrl && folderUrl !== nextUnit.folderDriveUrl) {
+            nextUnit.folderDriveUrl = folderUrl;
+            changed = true;
+          }
+        }
+
+        if (matched.TANGGAL_UPDATE && typeof matched.TANGGAL_UPDATE === 'string') {
+          nextUnit.tanggalUpdateSheet = matched.TANGGAL_UPDATE;
+        }
+
+        if (changed) updatedCount++;
+        return nextUnit;
+      });
+
+      const syncTime = `${getTodayIndonesian()} ${new Date().toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })}`;
+      setLastSheetSync(syncTime);
+
+      const nextSettings: AppSettings = {
+        ...latestDb.settings,
+        spreadsheetId: res.spreadsheetUrl || latestDb.settings.spreadsheetId || '',
+        spreadsheetName: res.spreadsheetName || latestDb.settings.spreadsheetName || '',
+      };
+
+      if (updatedCount > 0 || res.spreadsheetUrl) {
+        await persistState(
+          { ...latestDb, settings: nextSettings, units: nextUnits },
+          updatedCount > 0
+            ? `Berhasil menarik ${rows.length} baris Google Sheet dan memperbarui ${updatedCount} unit!`
+            : `Terhubung ke Google Sheet (${rows.length} baris). Data lokal sudah sinkron.`
+        );
+      } else {
+        notify(`Terhubung ke Google Sheet (${rows.length} baris). Data lokal sudah sinkron.`, 'success');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal menarik data dari Google Spreadsheet', 'error');
+    } finally {
+      setIsPullingSheets(false);
+    }
+  }, [db, notify, persistState]);
+
+  const handleUploadSlotToGoogleSheet = async (unit: Unit, slotKey: DocSlotKey, dataUrl: string) => {
+    const initialDb = dbRef.current || db;
+    if (!initialDb) return;
+    try {
+      const res = await api.uploadPhotoToGoogleSheet({
+        webhookUrl: initialDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL,
+        targetFolderId: initialDb.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID,
+        unitId: unit.id,
+        slotKey,
+        dataUrl,
+        recipientName: unit.nama,
+        desa: unit.desa,
+        kecamatan: unit.kecamatan,
+        progressPercent: unit.progres,
+      });
+
+      const latestDb = dbRef.current || initialDb;
+      const nextUnits = latestDb.units.map((u) => {
+        if (u.id !== unit.id) return u;
+        return {
+          ...u,
+          ...unit,
+          [slotKey]: res.directThumbnailUrl || unit[slotKey],
+          folderDriveUrl: res.folderUrl || u.folderDriveUrl,
+          tanggalUpdateSheet: new Date().toISOString().slice(0, 10),
+        };
+      });
+      await persistState({
+        ...latestDb,
+        settings: res.spreadsheetUrl
+          ? { ...latestDb.settings, spreadsheetId: res.spreadsheetUrl }
+          : latestDb.settings,
+        units: nextUnits,
+      });
+      notify('Foto tersimpan ke Google Drive & link masuk ke Google Spreadsheet!', 'success');
+    } catch (err) {
+      notify(
+        `Foto tersimpan lokal, namun gagal kirim ke Google Sheet: ${
+          err instanceof Error ? err.message : 'Network error'
+        }`,
+        'error'
+      );
+    }
+  };
+
+  const handleSyncSingleUnitToSheet = async (unit: Unit) => {
+    const currentDb = dbRef.current || db;
+    if (!currentDb) return;
+    try {
+      await api.syncUnitToGoogleSheet({
+        webhookUrl: currentDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL,
+        unitId: unit.id,
+        progressPercent: unit.progres,
+        statusTagihan: unit.statusTagihan,
+        perubahanDenah: unit.perubahanDenah,
+        keteranganDenah: unit.keteranganDenah,
+      });
+      notify(`Unit #${unit.noBnba} (${unit.nama}) berhasil disinkronkan ke Google Spreadsheet.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal sinkron ke Google Sheet', 'error');
+    }
+  };
+
+  const handlePushUnitsToSheets = async (targetUnits: Unit[]) => {
+    if (!db) return;
+    let ok = 0;
+    for (const u of targetUnits) {
+      try {
+        await api.syncUnitToGoogleSheet({
+          webhookUrl: db.settings.webhookUrl,
+          unitId: u.id,
+          progressPercent: u.progres,
+          statusTagihan: u.statusTagihan,
+          perubahanDenah: u.perubahanDenah,
+          keteranganDenah: u.keteranganDenah,
+        });
+        ok++;
+      } catch {
+        // continue batch
+      }
+    }
+    notify(`Berhasil menyinkronkan ${ok}/${targetUnits.length} unit ke Google Spreadsheet.`, 'success');
+  };
+
+  const handleUpdateUnit = async (updated: Unit, msg?: string) => {
+    if (!db) return;
+    const nextUnits = db.units.map((u) => (u.id === updated.id ? updated : u));
+    await persistState({ ...db, units: nextUnits }, msg);
+  };
+
+  const handleSaveUnitModal = async (saved: Unit, isNew: boolean, syncToSheet: boolean) => {
+    if (!db) return;
+    const nextUnits = isNew
+      ? [...db.units, saved]
+      : db.units.map((u) => (u.id === saved.id ? saved : u));
+    await persistState({ ...db, units: nextUnits }, `Data unit #${saved.noBnba} ${saved.nama} disimpan`);
+    if (syncToSheet) {
+      await handleSyncSingleUnitToSheet(saved);
+    }
+  };
+
+  const handleQuickSetProgress = async (unitId: string, progres: number) => {
+    if (!db) return;
+    const target = db.units.find((u) => u.id === unitId);
+    if (!target) return;
+    const updated: Unit = { ...target, progres };
+    const nextUnits = db.units.map((u) => (u.id === unitId ? updated : u));
+    await persistState(
+      { ...db, units: nextUnits },
+      `Progres #${target.noBnba} ${target.nama} diubah ke ${progres}%`
+    );
+  };
+
+  const handleQuickDemo100 = async () => {
+    if (!db) return;
+    let count = 0;
+    const nextUnits = db.units.map((u) => {
+      if (
+        !u.batal &&
+        (selectedVendorId === 'ALL' || u.vendorId === selectedVendorId) &&
+        u.progres < 100 &&
+        count < 12
+      ) {
+        count++;
+        return { ...u, progres: 100 };
+      }
+      return u;
+    });
+    if (count === 0) {
+      notify('Semua unit aktif pada vendor ini sudah mencapai 100%.', 'info');
+      return;
+    }
+    await persistState({ ...db, units: nextUnits }, `Simulasi: ${count} unit diatur ke progres 100% siap tagih.`);
+  };
+
+  const handleCreateBatch = async (batch: Batch) => {
+    if (!db) return;
+    const idSet = new Set(batch.unitIds);
+    const nextUnits = db.units.map((u) =>
+      idSet.has(u.id) ? { ...u, batchId: batch.id, statusTagihan: 'DIAJUKAN' as const } : u
+    );
+    await persistState(
+      { ...db, batches: [batch, ...db.batches], units: nextUnits },
+      `Batch ${batch.namaBatch} (${batch.jumlahUnit} unit) berhasil diterbitkan!`
+    );
+  };
+
+  const handleUpdateBatchStatus = async (batchId: string, status: Batch['status']) => {
+    if (!db) return;
+    const target = db.batches.find((b) => b.id === batchId);
+    if (!target) return;
+    const idSet = new Set(target.unitIds);
+    const unitStatus = status === 'CAIR' ? ('CAIR' as const) : ('DIAJUKAN' as const);
+    const nextBatches = db.batches.map((b) => (b.id === batchId ? { ...b, status } : b));
+    const nextUnits = db.units.map((u) => (idSet.has(u.id) ? { ...u, statusTagihan: unitStatus } : u));
+    await persistState({ ...db, batches: nextBatches, units: nextUnits }, `Status batch diperbarui ke ${status}.`);
+  };
+
+  const handleDeleteBatch = async (batchId: string) => {
+    if (!db) return;
+    const target = db.batches.find((b) => b.id === batchId);
+    if (!target) return;
+    const idSet = new Set(target.unitIds);
+    const nextBatches = db.batches.filter((b) => b.id !== batchId);
+    const nextUnits = db.units.map((u) =>
+      idSet.has(u.id) ? { ...u, batchId: null, statusTagihan: 'BELUM_DITAGIHKAN' as const } : u
+    );
+    await persistState({ ...db, batches: nextBatches, units: nextUnits }, 'Batch dihapus & unit kembali siap tagih.');
+  };
+
+  const handleSaveVendor = async (vendor: Vendor, isNew: boolean) => {
+    if (!db) return;
+    const nextVendors = isNew
+      ? [...db.vendors, vendor]
+      : db.vendors.map((v) => (v.id === vendor.id ? vendor : v));
+    await persistState({ ...db, vendors: nextVendors }, `Profil ${vendor.nama} berhasil disimpan.`);
+  };
+
+  const handleSaveRabItems = async (items: RabItem[]) => {
+    if (!db) return;
+    const nextSettings: AppSettings = { ...db.settings, itemRab: items };
+    await persistState({ ...db, settings: nextSettings }, 'Bobot Master RAB berhasil diperbarui.');
+  };
+
+  const handleSaveSheetsConfig = async (cfg: {
+    webhookUrl: string;
+    targetDriveFolderId: string;
+    spreadsheetUrl?: string;
+  }) => {
+    if (!db) return;
+    const nextSettings: AppSettings = {
+      ...db.settings,
+      webhookUrl: cfg.webhookUrl,
+      targetDriveFolderId: cfg.targetDriveFolderId,
+      spreadsheetId: cfg.spreadsheetUrl || db.settings.spreadsheetId || '',
+    };
+    await persistState({ ...db, settings: nextSettings }, 'Pengaturan Google Drive & Sheets disimpan.');
+  };
+
+  const handleBulkImportLines = async (vendorId: string, text: string) => {
+    if (!db) return;
+    const lines = text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let maxBnba = db.units.reduce((m, u) => Math.max(m, u.noBnba || 0), 0);
+    const added: Unit[] = lines.map((line, i) => {
+      const [nama, rt, desa, kecamatan, nik] = line.split('|').map((s) => (s || '').trim());
+      maxBnba += 1;
+      return {
+        id: `unit-${Date.now().toString(36)}-${i}`,
+        vendorId,
+        noBnba: maxBnba,
+        noInsitu: String(maxBnba).padStart(2, '0'),
+        nama: nama || `Penerima #${maxBnba}`,
+        nik: nik || '',
+        noKk: '',
+        rt: rt || '001',
+        desa: desa || 'Marapokot',
+        kecamatan: kecamatan || 'Aesesa',
+        kabupaten: 'Kabupaten Nagekeo',
+        provinsi: 'Nusa Tenggara Timur',
+        progres: 0,
+        check0: true,
+        check50: [false, false, false, false],
+        check100: [false, false, false, false, false, false],
+        foto0: '',
+        foto50: '',
+        foto100_1: '',
+        foto100_2: '',
+        foto100_3: '',
+        statusTagihan: 'BELUM_DITAGIHKAN',
+      };
+    });
+    await persistState({ ...db, units: [...db.units, ...added] }, `Menambahkan ${added.length} penerima BNBA baru.`);
+  };
+
+  const navItems: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'dashboard', label: 'Dashboard Progres', icon: LayoutDashboard },
+    { id: 'units', label: 'Daftar BNBA', icon: Home },
+    { id: 'sheets', label: 'Google Sheets & Drive', icon: FileSpreadsheet },
+    { id: 'batches', label: 'Pencairan Batch', icon: CreditCard },
+    { id: 'print', label: 'Pusat Cetak PDF', icon: Printer },
+    { id: 'vendors', label: 'Profil Vendor', icon: Building2 },
+    { id: 'security', label: 'Cyber Security & AI', icon: ShieldCheck },
+  ];
+
+  const pageMeta: Record<ActiveTab, { title: string; breadcrumb: string }> = {
+    dashboard: { title: 'Dashboard Pemantauan Progres Wilayah', breadcrumb: 'SIM-HUNTARA NTT / Dashboard' },
+    units: { title: 'Daftar Penerima Manfaat (BNBA)', breadcrumb: 'SIM-HUNTARA NTT / Daftar BNBA' },
+    sheets: { title: 'Sinkronisasi Google Spreadsheet & Drive', breadcrumb: 'SIM-HUNTARA NTT / Google Sheets' },
+    batches: { title: 'Pengajuan Pencairan Dana Termin', breadcrumb: 'SIM-HUNTARA NTT / Pencairan Batch' },
+    print: { title: 'Pusat Dokumen & Cetak Resmi A4', breadcrumb: 'SIM-HUNTARA NTT / Pusat Cetak' },
+    vendors: { title: 'Profil Kontraktor & Master RAB', breadcrumb: 'SIM-HUNTARA NTT / Profil Vendor' },
+    security: { title: 'Pusat Cyber Security & Analisis Keamanan AI', breadcrumb: 'SIM-HUNTARA NTT / Cyber Security' },
+  };
+
+  if (!sessionToken || !currentUser) {
+    return (
+      <>
+        <LoginView
+          onLoginSuccess={handleLoginSuccess}
+          onLogSecurityEvent={logSecurityEvent}
+          blockedAttempts={blockedAttempts}
+          securityConfig={securityConfig}
+        />
+        {toast && (
+          <div
+            className={`no-print fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-xl border shadow-lg flex items-center gap-2.5 text-xs font-semibold ${
+              toast.type === 'success'
+                ? 'bg-emerald-900 text-white border-emerald-700'
+                : toast.type === 'error'
+                  ? 'bg-red-900 text-white border-red-700'
+                  : 'bg-slate-900 text-white border-slate-700'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{toast.message}</span>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="bg-white border border-slate-200 rounded-xl p-8 max-w-sm w-full text-center space-y-3">
+          <RefreshCw className="w-6 h-6 text-orange-600 animate-spin mx-auto" />
+          <div className="text-sm font-semibold text-slate-900">Memuat Database SIM-HUNTARA NTT...</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError || !db) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="bg-white border border-red-200 rounded-xl p-8 max-w-md w-full text-center space-y-4">
+          <div className="text-sm font-bold text-red-700">Gagal Memuat Aplikasi</div>
+          <p className="text-xs text-slate-600">{loadError || 'Database tidak tersedia'}</p>
+          <button
+            type="button"
+            onClick={() => void handleLogout('Kembali ke halaman login.')}
+            className="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+          >
+            Kembali ke Login
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const activeQuickPhotoUnit = quickPhotoUnitId ? db.units.find((u) => u.id === quickPhotoUnitId) || null : null;
+  const maxBnba = db.units.reduce((m, u) => Math.max(m, u.noBnba || 0), 0);
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+      {/* Sidebar Desktop */}
+      <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-slate-900 text-slate-100 border-r border-slate-800">
+        <div className="h-16 px-5 flex items-center gap-3 border-b border-slate-800">
+          <img src="/assets/logo-bnpb.png" alt="BNPB" className="w-8 h-8 object-contain shrink-0" />
+          <span className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap">
+            SIM-HUNTARA NTT
+          </span>
+        </div>
+
+        <div className="p-4 border-b border-slate-800">
+          <label className="block text-[11px] font-medium text-slate-400 mb-1.5">Kontraktor Pelaksana</label>
+          <select
+            value={currentUser?.role === 'vendor' ? currentUser.vendorId : selectedVendorId}
+            disabled={currentUser?.role === 'vendor'}
+            onChange={(e) => {
+              setSelectedVendorId(e.target.value);
+              if (e.target.value !== 'ALL') {
+                setPrintConfig((p) => ({ ...p, vendorId: e.target.value }));
+              }
+            }}
+            className="w-full px-2.5 py-2 text-xs font-medium bg-slate-800 text-white border border-slate-700 rounded-lg focus:outline-none disabled:opacity-70"
+          >
+            {currentUser?.role !== 'vendor' && <option value="ALL">Semua Kontraktor</option>}
+            {db.vendors.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.nama}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'bg-orange-600 text-white font-semibold'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-800 space-y-2">
+          <button
+            type="button"
+            onClick={() => setShowAuthModal(true)}
+            className="w-full flex items-center gap-3 px-3 py-2 text-left rounded-lg bg-slate-800/70 hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <div className="w-8 h-8 rounded-lg bg-slate-700 flex items-center justify-center text-xs font-bold text-white shrink-0">
+              {currentUser?.nama?.charAt(0) || 'A'}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-white truncate">{currentUser?.nama || 'Admin'}</div>
+              <div className="text-[11px] text-slate-400 truncate">{currentUser?.perusahaan}</div>
+            </div>
+            <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-red-300 bg-red-950/40 hover:bg-red-900/50 border border-red-800/40 rounded-lg transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Kunci / Keluar</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Sidebar Drawer */}
+      {mobileMenuOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-900/60 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="w-72 h-full bg-slate-900 text-white p-4 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <span className="font-display font-bold text-base">SIM-HUNTARA NTT</span>
+              <button type="button" onClick={() => setMobileMenuOpen(false)} className="p-1.5 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="space-y-1 flex-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg ${
+                      activeTab === item.id ? 'bg-orange-600 text-white' : 'text-slate-300'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+            <div className="pt-3 border-t border-slate-800 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setShowAuthModal(true);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-left rounded-lg bg-slate-800/80 text-slate-200"
+              >
+                <User className="w-4 h-4 text-slate-400 shrink-0" />
+                <span className="truncate font-semibold">{currentUser?.nama}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-red-300 bg-red-950/40 border border-red-800/40 rounded-lg"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Kunci / Keluar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+        <header className="no-print sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-lg"
+              aria-label="Buka menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-slate-500 truncate">
+                {pageMeta[activeTab].breadcrumb}
+              </div>
+              <div className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                {pageMeta[activeTab].title}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handlePullGoogleSheets}
+              disabled={isPullingSheets}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isPullingSheets ? 'animate-spin' : ''}`} />
+              <span>Tarik Google Sheet</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('batches')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-orange-600 rounded-lg hover:bg-orange-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Ajukan Pencairan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              title="Kunci sesi dan keluar"
+              className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-red-50 hover:text-red-700 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Keluar</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+          {activeTab === 'dashboard' && (
+            <DashboardView
+              units={scopedUnits}
+              batches={scopedBatches}
+              vendors={db.vendors}
+              selectedVendorId={selectedVendorId}
+              webhookUrl={db.settings.webhookUrl}
+              lastSheetSync={lastSheetSync}
+              isPullingSheets={isPullingSheets}
+              onPullSheets={handlePullGoogleSheets}
+              onSwitchTab={setActiveTab}
+              onFilterByDesa={(kec, desa) => {
+                setUnitsInitKec(kec);
+                setUnitsInitDesa(desa);
+                setActiveTab('units');
+              }}
+              onQuickDemo100={handleQuickDemo100}
+            />
+          )}
+
+          {activeTab === 'units' && (
+            <UnitsView
+              units={scopedUnits}
+              vendors={db.vendors}
+              selectedVendorId={selectedVendorId}
+              initialFilterKecamatan={unitsInitKec}
+              initialFilterDesa={unitsInitDesa}
+              maskSensitiveNik={securityConfig.maskSensitiveNik}
+              onOpenQuickPhoto={(id) => setQuickPhotoUnitId(id)}
+              onOpenEditUnit={(u) => setEditingUnit({ open: true, unit: u })}
+              onQuickSetProgress={handleQuickSetProgress}
+              onSyncSingleUnitToSheet={handleSyncSingleUnitToSheet}
+              onPrintSingleUnit={(unitId) => {
+                setPrintConfig((p) => ({
+                  ...p,
+                  mode: 'UNIT',
+                  singleUnitId: unitId,
+                  docType: 'DOKUMENTASI',
+                }));
+                setActiveTab('print');
+              }}
+              onBulkImportLines={handleBulkImportLines}
+            />
+          )}
+
+          {activeTab === 'sheets' && (
+            <GoogleSheetsView
+              webhookUrl={db.settings.webhookUrl}
+              targetDriveFolderId={db.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID}
+              spreadsheetUrl={db.settings.spreadsheetId}
+              sheetRows={sheetRows}
+              units={scopedUnits}
+              lastSheetSync={lastSheetSync}
+              isPulling={isPullingSheets}
+              onSaveConfig={handleSaveSheetsConfig}
+              onPullFromSheets={handlePullGoogleSheets}
+              onPushUnitsToSheets={handlePushUnitsToSheets}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'batches' && (
+            <BatchesView
+              units={scopedUnits}
+              batches={scopedBatches}
+              vendors={db.vendors}
+              selectedVendorId={selectedVendorId}
+              settings={db.settings}
+              onCreateBatch={handleCreateBatch}
+              onUpdateBatchStatus={handleUpdateBatchStatus}
+              onDeleteBatch={handleDeleteBatch}
+              onOpenPrintForBatch={(batchId) => {
+                setPrintConfig((p) => ({
+                  ...p,
+                  mode: 'BATCH',
+                  batchId,
+                  docType: 'FULL_PACKAGE',
+                }));
+                setActiveTab('print');
+              }}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'print' && (
+            <PrintCenterView
+              units={db.units}
+              batches={db.batches}
+              vendors={db.vendors}
+              settings={db.settings}
+              printConfig={printConfig}
+              onUpdateConfig={(partial) => setPrintConfig((prev) => ({ ...prev, ...partial }))}
+            />
+          )}
+
+          {activeTab === 'vendors' && (
+            <VendorsView
+              vendors={db.vendors}
+              settings={db.settings}
+              onSaveVendor={handleSaveVendor}
+              onSaveRabItems={handleSaveRabItems}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'security' && (
+            <SecurityCenterView
+              units={scopedUnits}
+              vendors={db.vendors}
+              batches={scopedBatches}
+              securityConfig={securityConfig}
+              blockedAttempts={blockedAttempts}
+              securityEvents={securityEvents}
+              onUpdateSecurityConfig={updateSecurityConfig}
+              onClearSecurityEvents={() => setSecurityEvents([])}
+              onLogSecurityEvent={logSecurityEvent}
+              onNotify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Modals */}
+      {activeQuickPhotoUnit && (
+        <QuickPhotoModal
+          unit={activeQuickPhotoUnit}
+          onClose={() => setQuickPhotoUnitId(null)}
+          onUpdateUnit={handleUpdateUnit}
+          onUploadSlotToGoogleSheet={handleUploadSlotToGoogleSheet}
+          onNotify={notify}
+        />
+      )}
+
+      {editingUnit.open && (
+        <UnitModal
+          unit={editingUnit.unit}
+          vendors={db.vendors}
+          defaultVendorId={selectedVendorId === 'ALL' ? db.vendors[0]?.id : selectedVendorId}
+          settings={db.settings}
+          nextBnbaNumber={maxBnba + 1}
+          onClose={() => setEditingUnit({ open: false, unit: null })}
+          onSave={handleSaveUnitModal}
+        />
+      )}
+
+      {showAuthModal && (
+        <AuthModal
+          currentUser={currentUser}
+          onLoginSuccess={handleLoginSuccess}
+          onLogout={() => void handleLogout()}
+          onClose={() => setShowAuthModal(false)}
+        />
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          className={`no-print fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-xl border shadow-lg flex items-center gap-2.5 text-xs font-semibold ${
+            toast.type === 'success'
+              ? 'bg-emerald-900 text-white border-emerald-700'
+              : toast.type === 'error'
+                ? 'bg-red-900 text-white border-red-700'
+                : 'bg-slate-900 text-white border-slate-700'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{toast.message}</span>
+        </div>
+      )}
+    </div>
+  );
+}

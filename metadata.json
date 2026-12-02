@@ -1,0 +1,6 @@
+{
+  "name": "SIM-HUNTARA BNPB — Prov. NTT",
+  "description": "Sistem Informasi Manajemen Hunian Sementara (HUNTARA) BNPB Provinsi NTT: pemantauan progres fisik 0%/50%/100%, dokumentasi foto watermark GPS, pencairan termin & integrasi Google Spreadsheet dan Google Drive.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

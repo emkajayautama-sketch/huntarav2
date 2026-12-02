@@ -1,0 +1,179 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono, .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes huntara-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.huntara-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: huntara-marquee 48s linear infinite;
+}
+
+.huntara-marquee-group:hover .huntara-marquee-track,
+.huntara-marquee-group:focus-within .huntara-marquee-track,
+.huntara-marquee-group[data-paused='true'] .huntara-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .huntara-marquee-track {
+    animation: none;
+  }
+}
+
+@keyframes huntara-ambient-drift-a {
+  0%, 100% {
+    transform: translate3d(-8%, -6%, 0) scale(1) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(12%, 8%, 0) scale(1.12) rotate(12deg);
+  }
+}
+
+@keyframes huntara-ambient-drift-b {
+  0%, 100% {
+    transform: translate3d(8%, 10%, 0) scale(1.05) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-10%, -8%, 0) scale(0.95) rotate(-14deg);
+  }
+}
+
+@keyframes huntara-paper-bob {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -2.5px, 0);
+  }
+}
+
+@keyframes huntara-detail-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.huntara-bg-orb-a {
+  will-change: transform;
+  animation: huntara-ambient-drift-a 11s ease-in-out infinite;
+}
+
+.huntara-bg-orb-b {
+  will-change: transform;
+  animation: huntara-ambient-drift-b 14s ease-in-out infinite;
+}
+
+.huntara-paper-bob-active {
+  will-change: transform;
+  animation: huntara-paper-bob 2.4s ease-in-out infinite;
+}
+
+.huntara-detail-reveal {
+  animation: huntara-detail-reveal 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .huntara-bg-orb-a,
+  .huntara-bg-orb-b,
+  .huntara-paper-bob-active,
+  .huntara-detail-reveal {
+    animation: none;
+  }
+}
+
+/* Official A4 Print Document Styles */
+.print-sheet {
+  background: #ffffff;
+  color: #0f172a;
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto 24px auto;
+  padding: 16mm 18mm;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 10pt;
+  line-height: 1.45;
+  box-sizing: border-box;
+  position: relative;
+}
+
+.print-sheet-landscape {
+  width: 297mm;
+  min-height: 210mm;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-container {
+    display: block !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-sheet {
+    width: 100% !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 10mm 12mm !important;
+    border: none !important;
+    box-shadow: none !important;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .print-sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+}
