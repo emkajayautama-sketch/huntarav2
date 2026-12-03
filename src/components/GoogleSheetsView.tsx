@@ -16,8 +16,11 @@ import {
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
+import { User } from 'firebase/auth';
 import { api, SheetConnectionTestResponse } from '../services/api';
+import { getGoogleAccessToken, testGoogleWorkspaceDirect } from '../services/googleWorkspace';
 import { GoogleSheetRow, Unit } from '../types/huntara';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import {
   cleanWebhookUrl,
   DEFAULT_DRIVE_FOLDER_ID,
@@ -42,6 +45,11 @@ interface GoogleSheetsViewProps {
   units: Unit[];
   lastSheetSync: string | null;
   isPulling: boolean;
+  googleUser: User | null;
+  googleConnected: boolean;
+  isGoogleSigningIn: boolean;
+  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignOut: () => Promise<void>;
   onSaveConfig: (cfg: { webhookUrl: string; targetDriveFolderId: string; spreadsheetUrl?: string }) => Promise<void>;
   onPullFromSheets: () => Promise<void>;
   onPushUnitsToSheets: (targetUnits: Unit[]) => Promise<void>;
@@ -56,6 +64,11 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
   units,
   lastSheetSync,
   isPulling,
+  googleUser,
+  googleConnected,
+  isGoogleSigningIn,
+  onGoogleSignIn,
+  onGoogleSignOut,
   onSaveConfig,
   onPullFromSheets,
   onPushUnitsToSheets,
@@ -94,11 +107,21 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
   ) => {
     setIsTesting(true);
     try {
-      const res = await api.testGoogleSheetsConnection({
-        webhookUrl: testUrl,
-        targetFolderId: testFolderId,
-        spreadsheetId: testSheetUrl,
-      });
+      const googleToken = getGoogleAccessToken();
+      const res =
+        googleConnected && googleToken
+          ? await testGoogleWorkspaceDirect(
+              {
+                targetFolderId: testFolderId,
+                spreadsheetId: testSheetUrl,
+              },
+              googleToken
+            )
+          : await api.testGoogleSheetsConnection({
+              webhookUrl: testUrl,
+              targetFolderId: testFolderId,
+              spreadsheetId: testSheetUrl,
+            });
       setTestResult(res);
       if (res.ok) {
         onNotify(res.message, 'success');
@@ -311,10 +334,12 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               </span>
             </div>
             <div className="text-xs text-slate-500 font-medium">Status Server &amp; Endpoint</div>
-            <div className="text-base font-bold text-slate-900 mt-0.5 truncate">Apps Script Aktif</div>
+            <div className="text-base font-bold text-slate-900 mt-0.5 truncate">
+              {googleConnected ? 'Google OAuth Langsung' : 'Apps Script Aktif'}
+            </div>
             <div className="text-[11px] text-emerald-700 font-medium mt-2 pt-2 border-t border-emerald-100 flex items-center justify-between">
-              <span>Latency: &lt; 240ms</span>
-              <span className="font-mono">HTTPS Exec</span>
+              <span>{googleConnected ? 'Drive & Sheets API v3/v4' : 'Latency: < 240ms'}</span>
+              <span className="font-mono">{googleConnected ? 'OAuth 2.0' : 'HTTPS Exec'}</span>
             </div>
           </div>
         </div>
@@ -401,7 +426,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             <div className="text-xs text-slate-500 font-medium">Proteksi API &amp; Webhook</div>
             <div className="text-base font-bold text-slate-900 mt-0.5">Rate Limit 120/min</div>
             <div className="text-[11px] text-orange-700 font-medium mt-2 pt-2 border-t border-orange-100 flex items-center justify-between">
-              <span>Zero Firebase Config</span>
+              <span>{googleConnected ? 'Google OAuth Aktif' : 'Mode Webhook / OAuth'}</span>
               <span className="font-mono">Bearer Token</span>
             </div>
           </div>
@@ -480,6 +505,67 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
 
           {activeSubTab === 'settings' && (
             <div className="space-y-5 pt-4 border-t border-slate-100">
+              {/* Direct Google Workspace OAuth Card */}
+              <div
+                className={`rounded-xl border p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                  googleConnected
+                    ? 'bg-emerald-50/80 border-emerald-200'
+                    : 'bg-sky-50/80 border-sky-200'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                        googleConnected
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-sky-700 text-white'
+                      }`}
+                    >
+                      {googleConnected ? 'Terhubung Langsung (Direkomendasikan)' : 'Koneksi Langsung Google Drive & Sheets'}
+                    </span>
+                    {googleConnected && googleUser?.email && (
+                      <span className="text-xs font-mono font-semibold text-emerald-900">
+                        {googleUser.email}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-700 leading-relaxed">
+                    {googleConnected
+                      ? 'Akun Google Anda aktif. Upload foto dokumentasi dan penyimpanan link ke Google Spreadsheet berjalan langsung melalui Google Drive API & Google Sheets API tanpa error Apps Script DriveApp.'
+                      : 'Masuk dengan akun Google Anda agar foto langsung terunggah ke Google Drive dan link foto langsung tercatat ke Google Spreadsheet (mengatasi error "Exception: Access denied: DriveApp").'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {googleConnected ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void runConnectionTest()}
+                        disabled={isTesting}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-xl hover:bg-emerald-100 cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
+                        <span>Uji Drive &amp; Sheet Langsung</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onGoogleSignOut()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-xl hover:bg-red-50 cursor-pointer"
+                      >
+                        <span>Keluar Google</span>
+                      </button>
+                    </>
+                  ) : (
+                    <GoogleSignInButton
+                      onClick={() => void onGoogleSignIn()}
+                      loading={isGoogleSigningIn}
+                    />
+                  )}
+                </div>
+              </div>
+
               <form onSubmit={handleSave} className="space-y-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                   <div>
@@ -657,7 +743,13 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
                           <em>Yang memiliki akses</em> = <strong>Siapa saja (Anyone)</strong>, lalu klik <strong>Terapkan</strong>.
                         </li>
                       </ol>
-                      <div className="flex flex-wrap gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {!googleConnected && (
+                          <GoogleSignInButton
+                            onClick={() => void onGoogleSignIn()}
+                            loading={isGoogleSigningIn}
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() => setActiveSubTab('script')}

@@ -17,8 +17,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { User } from 'firebase/auth';
 import { DOC_SLOTS, DocSlotKey, Unit } from '../types/huntara';
 import { applyBnpbWatermark, getBrowserGpsString } from '../utils/watermark';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface QuickPhotoModalProps {
   unit: Unit;
@@ -28,7 +30,20 @@ interface QuickPhotoModalProps {
     unit: Unit,
     slotKey: DocSlotKey,
     dataUrl: string
-  ) => Promise<{ ok: boolean; sheetVerified: boolean; errorMessage?: string }>;
+  ) => Promise<{ ok: boolean; sheetVerified: boolean; cancelled?: boolean; errorMessage?: string }>;
+  onSyncLocalSlotsToGoogleSheet?: (
+    unit: Unit,
+    slotKeys: DocSlotKey[]
+  ) => Promise<{
+    okCount: number;
+    sheetVerifiedCount: number;
+    cancelled?: boolean;
+    errorMessage?: string;
+  }>;
+  googleUser?: User | null;
+  googleConnected?: boolean;
+  isGoogleSigningIn?: boolean;
+  onGoogleSignIn?: () => Promise<void>;
   onOpenSheetsSettings?: () => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
@@ -41,6 +56,11 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
   onClose,
   onUpdateUnit,
   onUploadSlotToGoogleSheet,
+  onSyncLocalSlotsToGoogleSheet,
+  googleUser,
+  googleConnected = false,
+  isGoogleSigningIn = false,
+  onGoogleSignIn,
   onOpenSheetsSettings,
   onNotify,
 }) => {
@@ -107,7 +127,9 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
       onNotify(`Foto ${slotMeta?.label || slotKey} disimpan. Mengunggah ke Google Drive & Sheet...`, 'info');
 
       const uploadRes = await onUploadSlotToGoogleSheet(updated, slotKey, finalDataUrl);
-      if (!uploadRes.ok || !uploadRes.sheetVerified) {
+      if (uploadRes.cancelled) {
+        onNotify(`Foto ${slotMeta?.label || slotKey} tersimpan lokal. Klik "Kirim ke Drive & Sheet" kapan saja untuk mengunggah.`, 'info');
+      } else if (!uploadRes.ok || !uploadRes.sheetVerified) {
         setUploadError(
           uploadRes.errorMessage ||
             'Foto tersimpan lokal, namun link belum tercatat di Google Sheet.'
@@ -157,14 +179,42 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
 
     setSyncingAll(true);
     setUploadError(null);
-    let driveCount = 0;
-    let sheetCount = 0;
-    let lastErr: string | undefined;
     try {
+      if (onSyncLocalSlotsToGoogleSheet) {
+        const batchRes = await onSyncLocalSlotsToGoogleSheet(
+          unit,
+          localSlots.map((s) => s.key)
+        );
+        if (batchRes.cancelled) {
+          return;
+        }
+        if (batchRes.sheetVerifiedCount === localSlots.length) {
+          onNotify(
+            `Selesai! ${batchRes.sheetVerifiedCount}/${localSlots.length} foto masuk ke Google Drive & link tersimpan di Spreadsheet.`,
+            'success'
+          );
+        } else if (batchRes.okCount > 0) {
+          const msg =
+            batchRes.errorMessage ||
+            `${batchRes.okCount}/${localSlots.length} foto masuk Google Drive, ${batchRes.sheetVerifiedCount}/${localSlots.length} terverifikasi di Sheet.`;
+          setUploadError(msg);
+          onNotify(msg, 'error');
+        } else {
+          const msg = batchRes.errorMessage || 'Gagal mengirim foto lokal ke Google Drive & Sheet.';
+          setUploadError(msg);
+          onNotify(msg, 'error');
+        }
+        return;
+      }
+
+      let driveCount = 0;
+      let sheetCount = 0;
+      let lastErr: string | undefined;
       for (const s of localSlots) {
         const val = unit[s.key];
         if (typeof val === 'string') {
           const result = await onUploadSlotToGoogleSheet(unit, s.key, val);
+          if (result.cancelled) return;
           if (result.ok) {
             driveCount++;
             if (result.sheetVerified) sheetCount++;
@@ -315,6 +365,41 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
 
         {/* Grid 2x2 Bersih Tanpa Nested Card Berlebihan */}
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {/* Status Koneksi Google Drive & Sheets Langsung */}
+          <div
+            className={`rounded-lg border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+              googleConnected
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-sky-50 border-sky-200 text-sky-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${
+                  googleConnected ? 'bg-emerald-600' : 'bg-sky-600'
+                }`}
+              />
+              {googleConnected ? (
+                <span className="truncate">
+                  Terhubung langsung ke Google Drive &amp; Sheets (<strong>{googleUser?.email || 'Akun Google'}</strong>)
+                </span>
+              ) : (
+                <span>
+                  Masuk dengan Google agar foto &amp; link sheet tersimpan langsung tanpa kendala <code>DriveApp</code>.
+                </span>
+              )}
+            </div>
+            {!googleConnected && onGoogleSignIn && (
+              <GoogleSignInButton
+                onClick={() => {
+                  setUploadError(null);
+                  void onGoogleSignIn();
+                }}
+                loading={isGoogleSigningIn}
+              />
+            )}
+          </div>
+
           {uploadError && (
             <div
               role="alert"
@@ -327,22 +412,32 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
                   <p className="text-red-800 leading-relaxed">{uploadError}</p>
                   {/access denied:\s*driveapp/i.test(uploadError) && (
                     <p className="text-[11px] text-red-700">
-                      Penyebab: Web App Apps Script belum diotorisasi untuk Google Drive atau diset bukan{' '}
-                      <strong>Jalankan sebagai: Saya (Me)</strong>.
+                      Solusi cepat: klik <strong>Sign in with Google</strong> di kanan untuk mengunggah langsung lewat Google Drive &amp; Sheets API resmi.
                     </p>
                   )}
                 </div>
               </div>
-              {onOpenSheetsSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenSheetsSettings}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Settings className="w-3.5 h-3.5 text-orange-400" />
-                  <span>Perbaiki di Pengaturan Server</span>
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!googleConnected && onGoogleSignIn && (
+                  <GoogleSignInButton
+                    onClick={() => {
+                      setUploadError(null);
+                      void onGoogleSignIn();
+                    }}
+                    loading={isGoogleSigningIn}
+                  />
+                )}
+                {onOpenSheetsSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSheetsSettings}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-orange-400" />
+                    <span>Perbaiki di Pengaturan Server</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

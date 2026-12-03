@@ -30,7 +30,20 @@ import {
   UserAccount,
   Vendor,
 } from './types/huntara';
+import type { User as FirebaseUser } from 'firebase/auth';
 import { api, ApiHttpError, LoginResponse } from './services/api';
+import {
+  getGoogleAccessToken,
+  googleSignIn,
+  googleSignOut,
+  initGoogleAuth,
+  onGoogleTokenExpired,
+  pullGoogleSheetsDirect,
+  syncUnitDirectToSheet,
+  uploadPhotoToDriveDirect,
+  uploadSlotDirectToDriveAndSheet,
+  upsertUnitInGoogleSheetDirect,
+} from './services/googleWorkspace';
 import {
   DEFAULT_DRIVE_FOLDER_ID,
   DEFAULT_SPREADSHEET_URL,
@@ -50,6 +63,7 @@ import { QuickPhotoModal } from './components/QuickPhotoModal';
 import { UnitModal } from './components/UnitModal';
 import { AuthModal } from './components/AuthModal';
 import { LoginView } from './components/LoginView';
+import { WorkspaceConfirmModal, WorkspaceConfirmRequest } from './components/WorkspaceConfirmModal';
 
 interface ToastState {
   id: number;
@@ -75,10 +89,17 @@ export default function App() {
   const [unitsInitKec, setUnitsInitKec] = useState<string>('ALL');
   const [unitsInitDesa, setUnitsInitDesa] = useState<string>('ALL');
 
-  // Google Sheets state
+  // Google Sheets & Workspace OAuth state
   const [sheetRows, setSheetRows] = useState<GoogleSheetRow[]>([]);
   const [lastSheetSync, setLastSheetSync] = useState<string | null>(null);
   const [isPullingSheets, setIsPullingSheets] = useState(false);
+  const [googleUser, setGoogleUser] = useState<FirebaseUser | null>(null);
+  const [googleConnected, setGoogleConnected] = useState(false);
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
+  const [workspaceConfirm, setWorkspaceConfirm] = useState<{
+    request: WorkspaceConfirmRequest;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
 
   // Modals
   const [quickPhotoUnitId, setQuickPhotoUnitId] = useState<string | null>(null);
@@ -150,6 +171,69 @@ export default function App() {
       setToast((prev) => (prev?.id === id ? null : prev));
     }, 4500);
   }, []);
+
+  const requestWorkspaceConfirmation = useCallback(
+    (request: WorkspaceConfirmRequest): Promise<boolean> => {
+      return new Promise((resolve) => {
+        setWorkspaceConfirm({ request, resolve });
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    const unsubAuth = initGoogleAuth(
+      (user) => {
+        setGoogleUser(user);
+        setGoogleConnected(true);
+      },
+      (user) => {
+        setGoogleUser(user);
+        setGoogleConnected(false);
+      }
+    );
+    const unsubExpired = onGoogleTokenExpired(() => {
+      setGoogleConnected(false);
+      notify('Sesi Google OAuth berakhir. Silakan Sign in with Google kembali.', 'info');
+    });
+    return () => {
+      unsubAuth();
+      unsubExpired();
+    };
+  }, [notify]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setIsGoogleSigningIn(true);
+    try {
+      const res = await googleSignIn();
+      setGoogleUser(res.user);
+      setGoogleConnected(true);
+      notify(
+        `Terhubung ke Google Drive & Sheets sebagai ${res.user.email || res.user.displayName || 'Akun Google'}!`,
+        'success'
+      );
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user') {
+        notify('Login Google dibatalkan.', 'info');
+      } else {
+        notify(err instanceof Error ? err.message : 'Gagal masuk dengan akun Google', 'error');
+      }
+    } finally {
+      setIsGoogleSigningIn(false);
+    }
+  }, [notify]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    try {
+      await googleSignOut();
+      setGoogleUser(null);
+      setGoogleConnected(false);
+      notify('Koneksi akun Google ditutup.', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Gagal keluar dari akun Google', 'error');
+    }
+  }, [notify]);
 
   const logSecurityEvent = useCallback(
     (event: Omit<SecurityEventItem, 'id' | 'timestamp'>) => {
@@ -404,10 +488,13 @@ export default function App() {
     const currentDb = dbRef.current || db;
     if (!currentDb) return;
     const webhookUrl = currentDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL;
+    const googleToken = getGoogleAccessToken();
 
     setIsPullingSheets(true);
     try {
-      const res = await api.pullGoogleSheets(webhookUrl, currentDb.settings.spreadsheetId);
+      const res = googleToken
+        ? await pullGoogleSheetsDirect(currentDb.settings.spreadsheetId, googleToken)
+        : await api.pullGoogleSheets(webhookUrl, currentDb.settings.spreadsheetId);
       const rows = Array.isArray(res.data) ? res.data : [];
       setSheetRows(rows);
 
@@ -497,25 +584,63 @@ export default function App() {
     unit: Unit,
     slotKey: DocSlotKey,
     dataUrl: string
-  ): Promise<{ ok: boolean; sheetVerified: boolean; errorMessage?: string }> => {
+  ): Promise<{ ok: boolean; sheetVerified: boolean; cancelled?: boolean; errorMessage?: string }> => {
     const initialDb = dbRef.current || db;
     if (!initialDb) return { ok: false, sheetVerified: false, errorMessage: 'Database belum dimuat.' };
     const vendorName = initialDb.vendors.find((v) => v.id === unit.vendorId)?.nama || '';
-    try {
-      const res = await api.uploadPhotoToGoogleSheet({
-        webhookUrl: initialDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL,
-        targetFolderId: initialDb.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID,
-        spreadsheetId: initialDb.settings.spreadsheetId,
-        unitId: unit.id,
-        noBnba: unit.noBnba,
-        slotKey,
-        dataUrl,
-        recipientName: unit.nama,
-        desa: unit.desa,
-        kecamatan: unit.kecamatan,
-        vendorName,
-        progressPercent: unit.progres,
+    const googleToken = getGoogleAccessToken();
+    const slotMeta = DOC_SLOTS.find((s) => s.key === slotKey);
+    const targetFolderId = initialDb.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID;
+    const spreadsheetLabel =
+      initialDb.settings.spreadsheetName || initialDb.settings.spreadsheetId || DEFAULT_SPREADSHEET_URL;
+
+    if (googleToken) {
+      const confirmed = await requestWorkspaceConfirmation({
+        title: `Unggah Foto ${slotMeta?.label || slotKey} ke Google Drive & Sheet?`,
+        description: `Foto untuk Unit #${unit.noBnba} (${unit.nama}) akan diunggah ke Google Drive dan link foto akan disimpan pada kolom ${slotMeta?.sheetHeader || slotKey} di Google Spreadsheet.`,
+        targetDriveFolderId: targetFolderId,
+        targetSpreadsheetLabel: spreadsheetLabel,
+        affectedItems: [`#${unit.noBnba} ${unit.nama} — ${slotMeta?.label || slotKey} (${slotMeta?.sheetHeader || slotKey})`],
+        confirmLabel: 'Kirim ke Drive & Sheet',
       });
+      if (!confirmed) {
+        return { ok: false, sheetVerified: false, cancelled: true };
+      }
+    }
+
+    try {
+      const res = googleToken
+        ? await uploadSlotDirectToDriveAndSheet(
+            {
+              targetFolderId,
+              spreadsheetId: initialDb.settings.spreadsheetId,
+              unitId: unit.id,
+              noBnba: unit.noBnba,
+              slotKey,
+              dataUrl,
+              recipientName: unit.nama,
+              desa: unit.desa,
+              kecamatan: unit.kecamatan,
+              vendorName,
+              progressPercent: unit.progres,
+              statusTagihan: unit.statusTagihan,
+            },
+            googleToken
+          )
+        : await api.uploadPhotoToGoogleSheet({
+            webhookUrl: initialDb.settings.webhookUrl || DEFAULT_WEBHOOK_URL,
+            targetFolderId,
+            spreadsheetId: initialDb.settings.spreadsheetId,
+            unitId: unit.id,
+            noBnba: unit.noBnba,
+            slotKey,
+            dataUrl,
+            recipientName: unit.nama,
+            desa: unit.desa,
+            kecamatan: unit.kecamatan,
+            vendorName,
+            progressPercent: unit.progres,
+          });
 
       const resolvedPhotoUrl = res.directThumbnailUrl || res.fileUrl || '';
       const latestDb = dbRef.current || initialDb;
@@ -569,6 +694,168 @@ export default function App() {
     }
   };
 
+  const handleSyncLocalSlotsToGoogleSheet = async (
+    unit: Unit,
+    slotKeys: DocSlotKey[]
+  ): Promise<{ okCount: number; sheetVerifiedCount: number; cancelled?: boolean; errorMessage?: string }> => {
+    const initialDb = dbRef.current || db;
+    if (!initialDb) return { okCount: 0, sheetVerifiedCount: 0, errorMessage: 'Database belum dimuat.' };
+    const latestUnit = initialDb.units.find((u) => u.id === unit.id) || unit;
+    const pendingEntries = slotKeys
+      .map((slotKey) => {
+        const val = latestUnit[slotKey];
+        const meta = DOC_SLOTS.find((s) => s.key === slotKey);
+        return { slotKey, val, meta };
+      })
+      .filter((item): item is { slotKey: DocSlotKey; val: string; meta: (typeof DOC_SLOTS)[number] | undefined } =>
+        typeof item.val === 'string' && item.val.startsWith('data:image/')
+      );
+
+    if (pendingEntries.length === 0) {
+      return { okCount: 0, sheetVerifiedCount: 0 };
+    }
+
+    const googleToken = getGoogleAccessToken();
+    const targetFolderId = initialDb.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID;
+    const spreadsheetLabel =
+      initialDb.settings.spreadsheetName || initialDb.settings.spreadsheetId || DEFAULT_SPREADSHEET_URL;
+    const vendorName = initialDb.vendors.find((v) => v.id === latestUnit.vendorId)?.nama || '';
+
+    if (googleToken) {
+      const confirmed = await requestWorkspaceConfirmation({
+        title: `Kirim ${pendingEntries.length} Foto ke Google Drive & Sheet?`,
+        description: `Aplikasi akan mengunggah ${pendingEntries.length} foto dokumentasi untuk Unit #${latestUnit.noBnba} (${latestUnit.nama}) ke Google Drive dan memperbarui link foto di Google Spreadsheet.`,
+        targetDriveFolderId: targetFolderId,
+        targetSpreadsheetLabel: spreadsheetLabel,
+        affectedItems: pendingEntries.map(
+          (e) => `${e.meta?.label || e.slotKey} → kolom ${e.meta?.sheetHeader || e.slotKey}`
+        ),
+        confirmLabel: `Kirim ${pendingEntries.length} Foto`,
+      });
+      if (!confirmed) {
+        return { okCount: 0, sheetVerifiedCount: 0, cancelled: true };
+      }
+
+      let uploadedCount = 0;
+      let latestFolderUrl = latestUnit.folderDriveUrl || '';
+      const slotUpdates: Array<{ slotKey: DocSlotKey; value: string }> = [];
+      let lastErr: string | undefined;
+
+      for (const entry of pendingEntries) {
+        try {
+          const driveRes = await uploadPhotoToDriveDirect(
+            {
+              targetFolderId,
+              unitId: latestUnit.id,
+              recipientName: latestUnit.nama,
+              desa: latestUnit.desa,
+              slotKey: entry.slotKey,
+              dataUrl: entry.val,
+            },
+            googleToken
+          );
+          uploadedCount++;
+          latestFolderUrl = driveRes.folderUrl || latestFolderUrl;
+          slotUpdates.push({
+            slotKey: entry.slotKey,
+            value: driveRes.directThumbnailUrl || driveRes.fileUrl,
+          });
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : 'Gagal upload foto ke Drive';
+        }
+      }
+
+      if (slotUpdates.length === 0) {
+        return {
+          okCount: 0,
+          sheetVerifiedCount: 0,
+          errorMessage: lastErr || 'Gagal mengunggah foto ke Google Drive.',
+        };
+      }
+
+      try {
+        const sheetRes = await upsertUnitInGoogleSheetDirect(
+          {
+            spreadsheetId: initialDb.settings.spreadsheetId,
+            unitId: latestUnit.id,
+            noBnba: latestUnit.noBnba,
+            recipientName: latestUnit.nama,
+            desa: latestUnit.desa,
+            kecamatan: latestUnit.kecamatan,
+            vendorName,
+            progressPercent: latestUnit.progres,
+            statusTagihan: latestUnit.statusTagihan,
+            folderDriveUrl: latestFolderUrl,
+            slotUpdates,
+          },
+          googleToken
+        );
+
+        const latestDb = dbRef.current || initialDb;
+        const nextUnits = latestDb.units.map((u) => {
+          if (u.id !== latestUnit.id) return u;
+          const updatedCopy: Unit = {
+            ...u,
+            folderDriveUrl: latestFolderUrl || u.folderDriveUrl,
+            tanggalUpdateSheet: new Date().toISOString().slice(0, 10),
+          };
+          for (const su of slotUpdates) {
+            updatedCopy[su.slotKey] = su.value;
+          }
+          return updatedCopy;
+        });
+
+        await persistState({
+          ...latestDb,
+          settings: {
+            ...latestDb.settings,
+            spreadsheetId: sheetRes.spreadsheetUrl || latestDb.settings.spreadsheetId,
+            spreadsheetName: sheetRes.spreadsheetName || latestDb.settings.spreadsheetName,
+          },
+          units: nextUnits,
+        });
+
+        setSheetRows(sheetRes.latestSheetRows);
+        setLastSheetSync(
+          `${getTodayIndonesian()} ${new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}`
+        );
+
+        return {
+          okCount: uploadedCount,
+          sheetVerifiedCount: uploadedCount,
+          errorMessage: lastErr,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal menulis link ke Google Spreadsheet';
+        return {
+          okCount: uploadedCount,
+          sheetVerifiedCount: 0,
+          errorMessage: msg,
+        };
+      }
+    }
+
+    // Fallback: Apps Script path (one by one)
+    let okCount = 0;
+    let sheetVerifiedCount = 0;
+    let lastErr: string | undefined;
+    for (const entry of pendingEntries) {
+      const curUnit = (dbRef.current || initialDb).units.find((u) => u.id === latestUnit.id) || latestUnit;
+      const res = await handleUploadSlotToGoogleSheet(curUnit, entry.slotKey, entry.val);
+      if (res.ok) {
+        okCount++;
+        if (res.sheetVerified) sheetVerifiedCount++;
+        else if (res.errorMessage) lastErr = res.errorMessage;
+      } else if (res.errorMessage) {
+        lastErr = res.errorMessage;
+      }
+    }
+    return { okCount, sheetVerifiedCount, errorMessage: lastErr };
+  };
+
   const buildUnitSyncPayload = (currentDb: DatabaseState, unit: Unit) => {
     const vendorName = currentDb.vendors.find((v) => v.id === unit.vendorId)?.nama || '';
     const photos: Record<string, string> = {};
@@ -596,6 +883,37 @@ export default function App() {
     };
   };
 
+  const uploadPendingLocalPhotosDirectForUnit = async (
+    currentDb: DatabaseState,
+    unit: Unit,
+    googleToken: string
+  ): Promise<Unit> => {
+    const targetFolderId = currentDb.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID;
+    let updatedUnit: Unit = { ...unit };
+    for (const slot of DOC_SLOTS) {
+      const val = updatedUnit[slot.key];
+      if (typeof val === 'string' && val.startsWith('data:image/')) {
+        const driveRes = await uploadPhotoToDriveDirect(
+          {
+            targetFolderId,
+            unitId: updatedUnit.id,
+            recipientName: updatedUnit.nama,
+            desa: updatedUnit.desa,
+            slotKey: slot.key,
+            dataUrl: val,
+          },
+          googleToken
+        );
+        updatedUnit = {
+          ...updatedUnit,
+          [slot.key]: driveRes.directThumbnailUrl || driveRes.fileUrl,
+          folderDriveUrl: driveRes.folderUrl || updatedUnit.folderDriveUrl,
+        };
+      }
+    }
+    return updatedUnit;
+  };
+
   const uploadPendingLocalPhotosForUnit = async (unit: Unit): Promise<Unit> => {
     let latestUnit = unit;
     for (const slot of DOC_SLOTS) {
@@ -614,6 +932,63 @@ export default function App() {
   const handleSyncSingleUnitToSheet = async (unit: Unit) => {
     const currentDb = dbRef.current || db;
     if (!currentDb) return;
+    const googleToken = getGoogleAccessToken();
+
+    if (googleToken) {
+      const pendingCount = DOC_SLOTS.filter((s) => {
+        const val = unit[s.key];
+        return typeof val === 'string' && val.startsWith('data:image/');
+      }).length;
+
+      const confirmed = await requestWorkspaceConfirmation({
+        title: `Sinkronkan Unit #${unit.noBnba} ke Google Spreadsheet?`,
+        description:
+          pendingCount > 0
+            ? `Akan mengunggah ${pendingCount} foto lokal ke Google Drive dan memperbarui baris data Unit #${unit.noBnba} (${unit.nama}) di Google Spreadsheet.`
+            : `Akan memperbarui data progres (${unit.progres}%), status tagihan, dan link foto untuk Unit #${unit.noBnba} (${unit.nama}) di Google Spreadsheet.`,
+        targetDriveFolderId:
+          pendingCount > 0 ? currentDb.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID : undefined,
+        targetSpreadsheetLabel:
+          currentDb.settings.spreadsheetName || currentDb.settings.spreadsheetId || DEFAULT_SPREADSHEET_URL,
+        affectedItems: [
+          `#${unit.noBnba} ${unit.nama} (${unit.desa}) · Progres ${unit.progres}%`,
+          ...(pendingCount > 0 ? [`${pendingCount} foto lokal akan diunggah ke Drive`] : []),
+        ],
+        confirmLabel: 'Sinkronkan Unit',
+      });
+      if (!confirmed) {
+        notify('Sinkronisasi unit ke Google Sheet dibatalkan.', 'info');
+        return;
+      }
+
+      try {
+        const syncedUnit = await uploadPendingLocalPhotosDirectForUnit(currentDb, unit, googleToken);
+        const latestDb = dbRef.current || currentDb;
+        const sheetRes = await syncUnitDirectToSheet(buildUnitSyncPayload(latestDb, syncedUnit), googleToken);
+        const nextUnits = latestDb.units.map((u) => (u.id === syncedUnit.id ? syncedUnit : u));
+        await persistState({
+          ...latestDb,
+          settings: sheetRes.spreadsheetUrl
+            ? { ...latestDb.settings, spreadsheetId: sheetRes.spreadsheetUrl }
+            : latestDb.settings,
+          units: nextUnits,
+        });
+        if (Array.isArray(sheetRes.latestSheetRows)) {
+          setSheetRows(sheetRes.latestSheetRows);
+          setLastSheetSync(
+            `${getTodayIndonesian()} ${new Date().toLocaleTimeString('id-ID', {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}`
+          );
+        }
+        notify(`Unit #${syncedUnit.noBnba} (${syncedUnit.nama}) berhasil disinkronkan ke Google Spreadsheet.`, 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Gagal sinkron ke Google Sheet', 'error');
+      }
+      return;
+    }
+
     try {
       const syncedUnit = await uploadPendingLocalPhotosForUnit(unit);
       const latestDb = dbRef.current || currentDb;
@@ -626,7 +1001,83 @@ export default function App() {
 
   const handlePushUnitsToSheets = async (targetUnits: Unit[]) => {
     const currentDb = dbRef.current || db;
-    if (!currentDb) return;
+    if (!currentDb || targetUnits.length === 0) return;
+    const googleToken = getGoogleAccessToken();
+
+    if (googleToken) {
+      const pendingPhotosTotal = targetUnits.reduce(
+        (sum, u) =>
+          sum +
+          DOC_SLOTS.filter((s) => typeof u[s.key] === 'string' && String(u[s.key]).startsWith('data:image/'))
+            .length,
+        0
+      );
+
+      const confirmed = await requestWorkspaceConfirmation({
+        title: `Dorong ${targetUnits.length} Unit Lokal ke Google Spreadsheet?`,
+        description: `Tindakan ini akan memperbarui baris data ${targetUnits.length} unit aktif di Google Spreadsheet${
+          pendingPhotosTotal > 0 ? ` sekaligus mengunggah ${pendingPhotosTotal} foto lokal ke Google Drive` : ''
+        }.`,
+        targetDriveFolderId:
+          pendingPhotosTotal > 0
+            ? currentDb.settings.targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID
+            : undefined,
+        targetSpreadsheetLabel:
+          currentDb.settings.spreadsheetName || currentDb.settings.spreadsheetId || DEFAULT_SPREADSHEET_URL,
+        affectedItems: targetUnits.map(
+          (u) => `#${u.noBnba} ${u.nama} (${u.desa}) · ${u.progres}% · ${u.statusTagihan}`
+        ),
+        confirmLabel: `Perbarui ${targetUnits.length} Unit di Sheet`,
+      });
+      if (!confirmed) {
+        notify('Sinkronisasi massal ke Google Sheet dibatalkan.', 'info');
+        return;
+      }
+
+      let ok = 0;
+      let failed = 0;
+      let latestUnitsMap = new Map((dbRef.current || currentDb).units.map((u) => [u.id, u]));
+      let latestSheetRowsResult: GoogleSheetRow[] | undefined;
+
+      for (const u of targetUnits) {
+        try {
+          const syncedUnit = await uploadPendingLocalPhotosDirectForUnit(currentDb, u, googleToken);
+          const latestDb = dbRef.current || currentDb;
+          const res = await syncUnitDirectToSheet(buildUnitSyncPayload(latestDb, syncedUnit), googleToken);
+          latestUnitsMap.set(syncedUnit.id, syncedUnit);
+          if (Array.isArray(res.latestSheetRows)) {
+            latestSheetRowsResult = res.latestSheetRows;
+          }
+          ok++;
+        } catch {
+          failed++;
+        }
+      }
+
+      const finalDb = dbRef.current || currentDb;
+      await persistState({
+        ...finalDb,
+        units: finalDb.units.map((u) => latestUnitsMap.get(u.id) || u),
+      });
+      if (latestSheetRowsResult) {
+        setSheetRows(latestSheetRowsResult);
+        setLastSheetSync(
+          `${getTodayIndonesian()} ${new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}`
+        );
+      }
+
+      notify(
+        failed > 0
+          ? `Sinkronisasi selesai: ${ok}/${targetUnits.length} unit berhasil, ${failed} unit gagal.`
+          : `Berhasil menyinkronkan ${ok}/${targetUnits.length} unit ke Google Spreadsheet.`,
+        failed > 0 && ok === 0 ? 'error' : 'success'
+      );
+      return;
+    }
+
     let ok = 0;
     let failed = 0;
     for (const u of targetUnits) {
@@ -1129,6 +1580,11 @@ export default function App() {
               units={scopedUnits}
               lastSheetSync={lastSheetSync}
               isPulling={isPullingSheets}
+              googleUser={googleUser}
+              googleConnected={googleConnected}
+              isGoogleSigningIn={isGoogleSigningIn}
+              onGoogleSignIn={handleGoogleSignIn}
+              onGoogleSignOut={handleGoogleSignOut}
               onSaveConfig={handleSaveSheetsConfig}
               onPullFromSheets={handlePullGoogleSheets}
               onPushUnitsToSheets={handlePushUnitsToSheets}
@@ -1204,6 +1660,11 @@ export default function App() {
           onClose={() => setQuickPhotoUnitId(null)}
           onUpdateUnit={handleUpdateUnit}
           onUploadSlotToGoogleSheet={handleUploadSlotToGoogleSheet}
+          onSyncLocalSlotsToGoogleSheet={handleSyncLocalSlotsToGoogleSheet}
+          googleUser={googleUser}
+          googleConnected={googleConnected}
+          isGoogleSigningIn={isGoogleSigningIn}
+          onGoogleSignIn={handleGoogleSignIn}
           onOpenSheetsSettings={() => {
             setQuickPhotoUnitId(null);
             setActiveTab('sheets');
@@ -1230,6 +1691,22 @@ export default function App() {
           onLoginSuccess={handleLoginSuccess}
           onLogout={() => void handleLogout()}
           onClose={() => setShowAuthModal(false)}
+        />
+      )}
+
+      {workspaceConfirm && (
+        <WorkspaceConfirmModal
+          request={workspaceConfirm.request}
+          onConfirm={() => {
+            const { resolve } = workspaceConfirm;
+            setWorkspaceConfirm(null);
+            resolve(true);
+          }}
+          onCancel={() => {
+            const { resolve } = workspaceConfirm;
+            setWorkspaceConfirm(null);
+            resolve(false);
+          }}
         />
       )}
 
