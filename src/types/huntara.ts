@@ -330,12 +330,13 @@ export type PrintDocType =
   | 'DENAH_ONLY';
 
 export interface PrintConfig {
-  mode: 'BATCH' | 'DESA' | 'VENDOR' | 'UNIT';
+  mode: 'BATCH' | 'DESA' | 'VENDOR' | 'UNIT' | 'CUSTOM_DESA';
   batchId: string;
   vendorId: string;
   kecamatan: string;
   desa: string;
   singleUnitId: string;
+  customDesaCounts?: Record<string, number>;
   docType: PrintDocType;
   taxMode: 'DPP' | 'DIRECT';
   showInvoiceTaxNumbers: boolean;

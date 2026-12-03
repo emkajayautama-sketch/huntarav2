@@ -337,7 +337,9 @@ export const googleSignIn = async (): Promise<{ user: GoogleAccountInfo; accessT
           firebaseOriginAuthorized = false;
         }
         try {
-          await loadGisScriptIfNeeded();
+          if (!window.google?.accounts?.oauth2) {
+            await loadGisScriptIfNeeded();
+          }
           return await requestGisAccessTokenSync();
         } catch (gisErr) {
           const gisMsg = gisErr instanceof Error ? gisErr.message : '';

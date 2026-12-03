@@ -138,6 +138,15 @@
   min-height: 210mm;
 }
 
+.print-kuitansi,
+.print-kuitansi * {
+  font-family: 'Cascadia Code', ui-monospace, SFMono-Regular, monospace !important;
+}
+
+.print-kuitansi {
+  font-weight: 200;
+}
+
 @media print {
   @page {
     size: A4 portrait;
@@ -170,6 +179,13 @@
     box-shadow: none !important;
     page-break-after: always;
     break-after: page;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-sheet * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .print-sheet:last-child {

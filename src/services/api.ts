@@ -408,17 +408,20 @@ export const api = {
       params.set('spreadsheetId', spreadsheetId.trim());
     }
     const qs = `?${params.toString()}`;
-    try {
-      const proxyRes = await tryJsonFetch<SheetPullResponse>(`/api/sheets/pull${qs}`);
-      if (proxyRes) {
-        if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Apps Script error');
-        return proxyRes;
+    const isLocalToken = Boolean(inMemoryAuthToken?.startsWith('local.'));
+    if (!isLocalToken) {
+      try {
+        const proxyRes = await tryJsonFetch<SheetPullResponse>(`/api/sheets/pull${qs}`);
+        if (proxyRes) {
+          if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Apps Script error');
+          return proxyRes;
+        }
+      } catch (err) {
+        if (err instanceof ApiHttpError && !err.unauthorized) {
+          throw err;
+        }
+        // Fallback to direct Apps Script call below if backend proxy is unavailable
       }
-    } catch (err) {
-      if (err instanceof ApiHttpError) {
-        throw err;
-      }
-      // Fallback to direct Apps Script call below only if backend is unavailable
     }
 
     const directUrl = spreadsheetId?.trim()
@@ -447,17 +450,143 @@ export const api = {
   }): Promise<SheetConnectionTestResponse> {
     const effectiveUrl = cleanWebhookUrl(payload.webhookUrl || '') || DEFAULT_WEBHOOK_URL;
     const effectiveFolderId = extractDriveFolderId(payload.targetFolderId || '') || DEFAULT_DRIVE_FOLDER_ID;
-    const res = await tryJsonFetch<SheetConnectionTestResponse>('/api/sheets/test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const isLocalToken = Boolean(inMemoryAuthToken?.startsWith('local.'));
+
+    if (!isLocalToken) {
+      try {
+        const res = await tryJsonFetch<SheetConnectionTestResponse>('/api/sheets/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            webhookUrl: effectiveUrl,
+            targetFolderId: effectiveFolderId,
+            spreadsheetId: payload.spreadsheetId || '',
+          }),
+        });
+        if (res) return res;
+      } catch (err) {
+        if (err instanceof ApiHttpError && !err.unauthorized) {
+          throw err;
+        }
+        // Fallback to direct browser Apps Script check below when backend proxy is unavailable
+      }
+    }
+
+    const endsWithDev = /\/dev(?:\?|$)/i.test(effectiveUrl);
+    const endsWithExec = /\/exec(?:\?|$)/i.test(effectiveUrl);
+    if (endsWithDev || !endsWithExec) {
+      return {
+        ok: false,
+        status: 'error',
         webhookUrl: effectiveUrl,
         targetFolderId: effectiveFolderId,
-        spreadsheetId: payload.spreadsheetId || '',
-      }),
-    });
-    if (res) return res;
-    throw new Error('Server backend tidak merespon uji koneksi.');
+        getOk: false,
+        totalRows: 0,
+        postOk: false,
+        driveOk: false,
+        message: endsWithDev
+          ? 'URL Webhook berakhiran /dev (khusus editor). Gunakan URL Deployment produksi yang berakhiran /exec.'
+          : 'URL Webhook Google Apps Script tidak berakhiran /exec. Periksa kembali hasil salin URL Web App.',
+      };
+    }
+
+    let getOk = false;
+    let totalRows = 0;
+    let spreadsheetName = '';
+    let spreadsheetUrl = '';
+    let getError = '';
+
+    try {
+      const directGetUrl = payload.spreadsheetId?.trim()
+        ? `${effectiveUrl}${effectiveUrl.includes('?') ? '&' : '?'}spreadsheetId=${encodeURIComponent(payload.spreadsheetId.trim())}`
+        : effectiveUrl;
+      const getRes = await fetch(directGetUrl, { method: 'GET' });
+      const getText = await getRes.text();
+      try {
+        const getJson = JSON.parse(getText) as SheetPullResponse;
+        if (getRes.ok && getJson.status === 'success') {
+          getOk = true;
+          totalRows = Array.isArray(getJson.data) ? getJson.data.length : Number(getJson.total || 0);
+          spreadsheetName = String(getJson.spreadsheetName || '');
+          spreadsheetUrl = String(getJson.spreadsheetUrl || '');
+        } else {
+          getError = getJson.message || `HTTP ${getRes.status}`;
+        }
+      } catch {
+        getError = 'Respon doGet bukan JSON (pastikan akses Web App diset "Siapa saja / Anyone").';
+      }
+    } catch (err) {
+      getError = err instanceof Error ? err.message : 'Gagal menghubungi doGet langsung dari browser.';
+    }
+
+    let postOk = false;
+    let driveOk = false;
+    let driveFolderName = '';
+    let postMessage = '';
+    let needsScriptUpdate = false;
+
+    try {
+      const postRes = await fetch(effectiveUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'test_connection',
+          targetFolderId: effectiveFolderId,
+          spreadsheetId: payload.spreadsheetId || '',
+        }),
+      });
+      const postText = await postRes.text();
+      try {
+        const postJson = JSON.parse(postText) as {
+          status?: string;
+          driveOk?: boolean;
+          driveFolderName?: string;
+          message?: string;
+          driveError?: string;
+        };
+        if (postJson.status === 'success') {
+          postOk = true;
+          driveOk = postJson.driveOk !== false;
+          driveFolderName = String(postJson.driveFolderName || '');
+          postMessage = String(postJson.message || 'Koneksi Spreadsheet & Google Drive aktif!');
+        } else if (String(postJson.message || '').includes('Action tidak dikenal')) {
+          postOk = true;
+          needsScriptUpdate = true;
+          postMessage =
+            'Endpoint aktif (versi Apps Script lama v2.1). Perbarui kode ke v2.2 untuk cek izin DriveApp otomatis.';
+        } else {
+          postMessage = String(postJson.message || postJson.driveError || 'Gagal uji koneksi doPost.');
+        }
+      } catch {
+        postMessage = 'Respon doPost bukan JSON. Pastikan akses Web App "Siapa saja (Anyone)".';
+      }
+    } catch {
+      postMessage = getOk
+        ? 'Pembacaan Sheet (doGet) dari browser berhasil, namun uji tulis Apps Script langsung diblokir CORS browser. Gunakan tombol "Sign in with Google" di atas untuk koneksi langsung tanpa Apps Script.'
+        : 'Uji koneksi langsung browser gagal menghubungi Apps Script. Gunakan tombol "Sign in with Google" di atas atau pastikan halaman dimuat dari server aplikasi.';
+    }
+
+    const driveAccessDenied = /access denied:\s*driveapp/i.test(`${getError} ${postMessage}`);
+    const ok = getOk && postOk && (driveOk || needsScriptUpdate);
+    return {
+      ok,
+      status: ok ? 'success' : 'error',
+      webhookUrl: effectiveUrl,
+      targetFolderId: effectiveFolderId,
+      getOk,
+      totalRows,
+      spreadsheetName,
+      spreadsheetUrl,
+      getError: getError || undefined,
+      postOk,
+      driveOk,
+      driveFolderName: driveFolderName || undefined,
+      needsScriptUpdate,
+      driveAccessDenied,
+      message: driveAccessDenied
+        ? "Google Apps Script menolak akses DriveApp (Access denied: DriveApp). Klik tombol 'Sign in with Google' di atas, atau ubah Apps Script 'Jalankan sebagai' menjadi 'Saya (Me)'."
+        : postMessage || getError || 'Pengujian koneksi selesai.',
+    };
   },
 
   async uploadPhotoToGoogleSheet(payload: {
@@ -476,26 +605,29 @@ export const api = {
   }): Promise<SheetPhotoUploadResponse> {
     const effectiveUrl = cleanWebhookUrl(payload.webhookUrl || '') || DEFAULT_WEBHOOK_URL;
     const effectiveFolderId = extractDriveFolderId(payload.targetFolderId || '') || DEFAULT_DRIVE_FOLDER_ID;
+    const isLocalToken = Boolean(inMemoryAuthToken?.startsWith('local.'));
 
-    try {
-      const proxyRes = await tryJsonFetch<SheetPhotoUploadResponse>('/api/sheets/upload-photo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...payload,
-          webhookUrl: effectiveUrl,
-          targetFolderId: effectiveFolderId,
-        }),
-      });
-      if (proxyRes) {
-        if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Gagal upload foto');
-        return proxyRes;
+    if (!isLocalToken) {
+      try {
+        const proxyRes = await tryJsonFetch<SheetPhotoUploadResponse>('/api/sheets/upload-photo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            webhookUrl: effectiveUrl,
+            targetFolderId: effectiveFolderId,
+          }),
+        });
+        if (proxyRes) {
+          if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Gagal upload foto');
+          return proxyRes;
+        }
+      } catch (err) {
+        if (err instanceof ApiHttpError && !err.unauthorized) {
+          throw err;
+        }
+        // Fallback to direct Apps Script call below only if backend proxy is unavailable
       }
-    } catch (err) {
-      if (err instanceof ApiHttpError) {
-        throw err;
-      }
-      // Fallback to direct Apps Script call below only if backend proxy is unavailable
     }
 
     const bodyStr = JSON.stringify({
@@ -558,25 +690,28 @@ export const api = {
     photos?: Record<string, string>;
   }): Promise<SheetSyncUnitResponse> {
     const effectiveUrl = cleanWebhookUrl(payload.webhookUrl || '') || DEFAULT_WEBHOOK_URL;
+    const isLocalToken = Boolean(inMemoryAuthToken?.startsWith('local.'));
 
-    try {
-      const proxyRes = await tryJsonFetch<SheetSyncUnitResponse>('/api/sheets/sync-unit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...payload,
-          webhookUrl: effectiveUrl,
-        }),
-      });
-      if (proxyRes) {
-        if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Gagal sinkronisasi unit');
-        return proxyRes;
+    if (!isLocalToken) {
+      try {
+        const proxyRes = await tryJsonFetch<SheetSyncUnitResponse>('/api/sheets/sync-unit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            webhookUrl: effectiveUrl,
+          }),
+        });
+        if (proxyRes) {
+          if (proxyRes.status === 'error') throw new Error(proxyRes.message || 'Gagal sinkronisasi unit');
+          return proxyRes;
+        }
+      } catch (err) {
+        if (err instanceof ApiHttpError && !err.unauthorized) {
+          throw err;
+        }
+        // Fallback to direct Apps Script call below only if backend proxy is unavailable
       }
-    } catch (err) {
-      if (err instanceof ApiHttpError) {
-        throw err;
-      }
-      // Fallback to direct Apps Script call below only if backend proxy is unavailable
     }
 
     const bodyStr = JSON.stringify({

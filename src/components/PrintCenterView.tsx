@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Printer } from 'lucide-react';
 import { AppSettings, Batch, PrintConfig, PrintDocType, Unit, Vendor } from '../types/huntara';
-import { formatNumberDot, formatRupiah, getTodayIndonesian, hitungKeuangan } from '../utils/formatters';
+import { formatNumberDot, formatRupiah, getTodayIndonesian, hitungKeuangan, terbilangAngka } from '../utils/formatters';
 
 interface PrintCenterViewProps {
   units: Unit[];
@@ -31,6 +31,23 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
     return vendors.find((v) => v.id === vId) || vendors[0];
   }, [vendors, printConfig.mode, printConfig.vendorId, activeBatch]);
 
+  const desaList = useMemo(
+    () => Array.from(new Set(units.filter((u) => !u.batal && u.vendorId === vendor?.id).map((u) => u.desa))).sort(),
+    [units, vendor]
+  );
+
+  const desaUnitCounts = useMemo(() => {
+    const map: Record<string, Unit[]> = {};
+    units
+      .filter((u) => !u.batal && u.vendorId === vendor?.id)
+      .sort((a, b) => (b.progres || 0) - (a.progres || 0) || (Number(a.noBnba) || 0) - (Number(b.noBnba) || 0))
+      .forEach((u) => {
+        if (!map[u.desa]) map[u.desa] = [];
+        map[u.desa].push(u);
+      });
+    return map;
+  }, [units, vendor]);
+
   const targetUnits = useMemo(() => {
     if (printConfig.mode === 'UNIT' && printConfig.singleUnitId) {
       return units.filter((u) => u.id === printConfig.singleUnitId);
@@ -38,6 +55,17 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
     if (printConfig.mode === 'BATCH' && activeBatch) {
       const set = new Set(activeBatch.unitIds);
       return units.filter((u) => set.has(u.id));
+    }
+    if (printConfig.mode === 'CUSTOM_DESA') {
+      const counts = printConfig.customDesaCounts || {};
+      const selected: Unit[] = [];
+      desaList.forEach((d) => {
+        const qty = Math.max(0, Math.floor(Number(counts[d]) || 0));
+        if (qty > 0 && desaUnitCounts[d]) {
+          selected.push(...desaUnitCounts[d].slice(0, qty));
+        }
+      });
+      return selected;
     }
     if (printConfig.mode === 'DESA') {
       return units.filter(
@@ -48,12 +76,30 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
       );
     }
     return units.filter((u) => !u.batal && u.vendorId === vendor?.id).slice(0, 15);
-  }, [printConfig, activeBatch, units, vendor]);
+  }, [printConfig, activeBatch, units, vendor, desaList, desaUnitCounts]);
 
-  const desaList = useMemo(
-    () => Array.from(new Set(units.filter((u) => u.vendorId === vendor?.id).map((u) => u.desa))).sort(),
-    [units, vendor]
-  );
+  const desaBreakdown = useMemo(() => {
+    if (printConfig.mode === 'CUSTOM_DESA') {
+      const counts = printConfig.customDesaCounts || {};
+      return desaList
+        .map((d) => ({ desa: d, count: Math.max(0, Math.floor(Number(counts[d]) || 0)) }))
+        .filter((item) => item.count > 0);
+    }
+    const grouped: Record<string, number> = {};
+    targetUnits.forEach((u) => {
+      const d = u.desa || 'Lainnya';
+      grouped[d] = (grouped[d] || 0) + 1;
+    });
+    return Object.entries(grouped).map(([desa, count]) => ({ desa, count }));
+  }, [printConfig.mode, printConfig.customDesaCounts, desaList, targetUnits]);
+
+  const suratQty = useMemo(() => {
+    if (printConfig.mode === 'CUSTOM_DESA') {
+      const sum = desaBreakdown.reduce((acc, item) => acc + item.count, 0);
+      if (sum > 0) return sum;
+    }
+    return targetUnits.length;
+  }, [printConfig.mode, desaBreakdown, targetUnits.length]);
 
   const meta = {
     noInvoice: printConfig.overrideNoInvoice || activeBatch?.noInvoice || `${vendor?.kodeSurat || 'EMKA'}00011126`,
@@ -66,15 +112,34 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
   };
 
   const fin = useMemo(
-    () => hitungKeuangan(targetUnits.length, vendor, printConfig.taxMode),
-    [targetUnits.length, vendor, printConfig.taxMode]
+    () => hitungKeuangan(suratQty, vendor, printConfig.taxMode),
+    [suratQty, vendor, printConfig.taxMode]
   );
 
-  const desaNames = Array.from(new Set(targetUnits.map((u) => u.desa).filter(Boolean))).join(', ') || 'Marapokot';
+  const desaNames = Array.from(new Set(desaBreakdown.map((item) => item.desa))).join(', ') || 'Marapokot';
   const kecNames = Array.from(new Set(targetUnits.map((u) => u.kecamatan).filter(Boolean))).join(', ') || 'Aesesa';
-  const fullLokasi = `Desa ${desaNames}, Kec. ${kecNames}, ${vendor?.kabupaten || 'Kabupaten Nagekeo'}, ${
-    vendor?.provinsi || 'Provinsi Nusa Tenggara Timur'
-  }`;
+  const kabName = vendor?.kabupaten || 'Kabupaten Nagekeo';
+  const provName = vendor?.provinsi || 'Provinsi Nusa Tenggara Timur';
+  const fullLokasi = `Desa ${desaNames}, Kec. ${kecNames}, ${kabName}, ${provName}`;
+
+  const lokasiDenganRincian = useMemo(() => {
+    if (desaBreakdown.length <= 1) {
+      return fullLokasi;
+    }
+    const items = desaBreakdown.map((item) => `Desa ${item.desa} (${item.count} Unit)`);
+    const joined =
+      items.length === 2
+        ? `${items[0]} dan ${items[1]}`
+        : `${items.slice(0, -1).join(', ')}, dan ${items[items.length - 1]}`;
+    return `Kec. ${kecNames}, ${kabName}, ${provName} dengan rincian: ${joined}`;
+  }, [desaBreakdown, fullLokasi, kecNames, kabName, provName]);
+
+  const rawSatker = (settings.satkeruraian || '').trim();
+  const satkerText =
+    rawSatker ===
+    'DANA SIAP PAKAI PEMBANGUNAN HUNIAN SEMENTARA, DTH, INFRASTRUKTUR DARURAT DAN OPERASI PENDUKUNG PERCEPATAN PENANGANAN DARURAT BENCANA'
+      ? `${rawSatker} DI PROV. MALUKU`
+      : rawSatker;
 
   const showInvoice = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'INVOICE';
   const showSpp = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'SPP';
@@ -84,29 +149,102 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
   const showDocs = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'DOKUMENTASI';
   const showDenah = printConfig.docType === 'DENAH_ONLY';
 
-  const renderKopSurat = () => (
-    <div className="border-b-4 border-double border-slate-900 pb-3 mb-5 flex items-center justify-between gap-4">
-      <div className="w-16 h-16 flex items-center justify-center shrink-0">
-        {vendor?.logoUrl ? (
-          <img
-            src={vendor.logoUrl}
-            alt={vendor.nama}
-            referrerPolicy="no-referrer"
-            className="max-h-16 max-w-16 object-contain"
-          />
-        ) : null}
+  const renderKopSurat = () => {
+    const provLogo = vendor?.logoProvinsiUrl || '/uploads/prov_1795136786734_8ac849.png';
+    const kabLogo = vendor?.logoKabupatenUrl || '/uploads/kab_1795136802239_3d3a4d.png';
+    const vendorLogo = vendor?.logoUrl || (vendor?.id === 'vendor-emka-utama' ? '/assets/logo-emka-real_0.png' : '');
+
+    return (
+      <div className="border-b-4 border-double border-slate-900 pb-3 mb-5 flex items-center justify-between gap-2">
+        {/* Kiri: 1. Logo BNPB, 2. Logo Provinsi */}
+        <div className="flex items-center justify-start gap-2 shrink-0 w-[112px]">
+          <div className="w-[52px] h-[52px] flex items-center justify-center shrink-0">
+            <img
+              src="/assets/logo-bnpb.png"
+              alt="Logo BNPB"
+              className="max-h-[52px] max-w-[52px] object-contain"
+            />
+          </div>
+          <div className="w-[52px] h-[52px] flex items-center justify-center shrink-0">
+            <img
+              src={provLogo}
+              alt="Logo Provinsi NTT"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const target = e.currentTarget;
+                if (!target.dataset.fallback) {
+                  target.dataset.fallback = '1';
+                  target.src = '/assets/logo-provinsi.svg';
+                }
+              }}
+              className="max-h-[52px] max-w-[52px] object-contain"
+            />
+          </div>
+        </div>
+
+        {/* Tengah: Teks Resmi Berurutan */}
+        <div className="text-center flex-1 min-w-0 px-1">
+          <div className="text-[10.5pt] font-extrabold tracking-wide uppercase text-slate-900 leading-tight">
+            BADAN NASIONAL PENANGGULANGAN BENCANA
+          </div>
+          <div className="text-[9.5pt] font-bold tracking-wide uppercase text-slate-800 leading-tight mt-0.5">
+            {vendor?.kabupaten || 'KABUPATEN NAGEKEO'}
+          </div>
+          <div className="text-[9.5pt] font-bold tracking-wide uppercase text-slate-800 leading-tight">
+            {vendor?.provinsi || 'PROVINSI NUSA TENGGARA TIMUR'}
+          </div>
+          <div className="text-[10pt] font-extrabold tracking-wide uppercase text-slate-900 leading-tight mt-1">
+            PELAKSANA : {vendor?.nama}
+          </div>
+          {vendor?.subJudul && (
+            <div className="text-[8pt] font-bold tracking-widest uppercase text-slate-700 leading-tight mt-0.5">
+              {vendor.subJudul}
+            </div>
+          )}
+          <div className="text-[8pt] text-slate-600 leading-tight mt-0.5">
+            {vendor?.alamat}
+            {vendor?.telepon ? ` · Telp/WA: ${vendor.telepon}` : ''}
+          </div>
+        </div>
+
+        {/* Kanan: 3. Logo Kabupaten, 4. Logo Perusahaan / Vendor */}
+        <div className="flex items-center justify-end gap-2 shrink-0 w-[112px]">
+          <div className="w-[52px] h-[52px] flex items-center justify-center shrink-0">
+            <img
+              src={kabLogo}
+              alt="Logo Kabupaten Nagekeo"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const target = e.currentTarget;
+                if (!target.dataset.fallback) {
+                  target.dataset.fallback = '1';
+                  target.src = '/assets/logo-kabupaten.svg';
+                }
+              }}
+              className="max-h-[52px] max-w-[52px] object-contain"
+            />
+          </div>
+          <div className="w-[52px] h-[52px] flex items-center justify-center shrink-0">
+            {vendorLogo ? (
+              <img
+                src={vendorLogo}
+                alt={vendor?.nama || 'Logo Perusahaan'}
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  if (vendor?.id === 'vendor-emka-utama' && !target.dataset.fallback) {
+                    target.dataset.fallback = '1';
+                    target.src = '/assets/logo-emka-real_0.png';
+                  }
+                }}
+                className="max-h-[52px] max-w-[52px] object-contain"
+              />
+            ) : null}
+          </div>
+        </div>
       </div>
-      <div className="text-center flex-1">
-        <div className="text-base font-extrabold tracking-wide uppercase text-slate-900">{vendor?.nama}</div>
-        <div className="text-xs font-bold tracking-widest uppercase text-slate-700">{vendor?.subJudul}</div>
-        <div className="text-[9pt] text-slate-600 mt-0.5">{vendor?.alamat}</div>
-        {vendor?.telepon && <div className="text-[8.5pt] text-slate-600">Telp/WA: {vendor.telepon}</div>}
-      </div>
-      <div className="w-16 h-16 flex items-center justify-center shrink-0">
-        <img src="/assets/logo-bnpb.png" alt="Logo BNPB" className="max-h-14 max-w-14 object-contain" />
-      </div>
-    </div>
-  );
+    );
+  };
 
   const renderTtdBlock = (align: 'left' | 'right' | 'center' = 'right') => (
     <div
@@ -167,6 +305,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
               className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
             >
               <option value="DESA">Berdasarkan Desa / Vendor</option>
+              <option value="CUSTOM_DESA">Jumlah Acak per Desa</option>
               <option value="BATCH">Berdasarkan Batch Pencairan</option>
               <option value="UNIT">Unit BNBA Tunggal</option>
             </select>
@@ -202,6 +341,13 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+          ) : printConfig.mode === 'CUSTOM_DESA' ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Total Unit Terpilih</label>
+              <div className="w-full px-3 py-2 text-xs bg-orange-50 border border-orange-200 text-orange-900 font-semibold rounded-lg">
+                {suratQty} Unit ({desaBreakdown.length} Desa)
+              </div>
             </div>
           ) : (
             <div>
@@ -251,122 +397,241 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
             </select>
           </div>
         </div>
+
+        {printConfig.mode === 'CUSTOM_DESA' && (
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-700">
+                Atur Jumlah Unit Acak per Desa (contoh: Marapokot 6, Tonggurambang 1, Anakoli 2, dst.)
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdateConfig({ customDesaCounts: {} })}
+                className="text-xs text-slate-600 hover:text-slate-900 underline cursor-pointer"
+              >
+                Reset ke 0
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+              {desaList.map((d) => {
+                const maxAvail = desaUnitCounts[d]?.length || 0;
+                const val = printConfig.customDesaCounts?.[d] ?? 0;
+                return (
+                  <div key={d} className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
+                    <label className="block text-[11px] font-semibold text-slate-700 truncate" title={d}>
+                      {d} <span className="text-slate-400 font-normal">({maxAvail})</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={val}
+                      onChange={(e) => {
+                        const nextVal = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                        onUpdateConfig({
+                          customDesaCounts: {
+                            ...(printConfig.customDesaCounts || {}),
+                            [d]: nextVal,
+                          },
+                        });
+                      }}
+                      className="mt-1 w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Print Preview Sheets */}
       <div className="print-only-container">
-        {targetUnits.length === 0 ? (
+        {suratQty === 0 ? (
           <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-sm text-slate-500">
-            Tidak ada unit yang dipilih untuk dicetak. Pilih Batch, Desa, atau Unit BNBA di panel atas.
+            {printConfig.mode === 'CUSTOM_DESA'
+              ? 'Masukkan jumlah unit minimal pada salah satu desa di panel atas.'
+              : 'Tidak ada unit yang dipilih untuk dicetak. Pilih Batch, Desa, atau Unit BNBA di panel atas.'}
           </div>
         ) : (
           <>
             {/* 1. INVOICE / KUITANSI */}
             {showInvoice && (
-              <div className="print-sheet">
-                {renderKopSurat()}
-                <div className="text-center mb-5">
-                  <div className="text-base font-bold underline uppercase">KUITANSI / INVOICE TAGIHAN</div>
-                  <div className="text-xs font-mono mt-0.5">Nomor: {meta.noInvoice}</div>
+              <div className="print-sheet print-kuitansi font-extralight">
+                {/* Header Box sesuai format Kuitansi */}
+                <div className="border border-slate-900 grid grid-cols-12 mb-4">
+                  <div className="col-span-7 border-r border-slate-900 p-3 flex items-center gap-3">
+                    {(vendor?.logoUrl || vendor?.id === 'vendor-emka-utama') && (
+                      <img
+                        src={vendor?.logoUrl || '/assets/logo-emka-real_0.png'}
+                        alt={vendor?.nama || 'Logo Perusahaan'}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const target = e.currentTarget;
+                          if (vendor?.id === 'vendor-emka-utama' && !target.dataset.fallback) {
+                            target.dataset.fallback = '1';
+                            target.src = '/assets/logo-emka-real_0.png';
+                          }
+                        }}
+                        className="w-14 h-14 object-contain shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[11pt] font-bold uppercase text-slate-900 leading-tight">
+                        {vendor?.nama}
+                      </div>
+                      <div className="text-[8.5pt] font-extralight text-slate-800 leading-snug mt-0.5">
+                        {vendor?.alamat}
+                      </div>
+                      {vendor?.telepon && (
+                        <div className="text-[8.5pt] font-extralight text-slate-800 leading-snug">
+                          {vendor.telepon}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="col-span-5 flex flex-col">
+                    <div className="bg-slate-900 text-white px-3 py-1.5 text-[15pt] font-normal tracking-wide uppercase leading-none">
+                      KUITANSI
+                    </div>
+                    <div className="px-3 py-2 text-[8.5pt] font-extralight flex-1 flex flex-col justify-center space-y-1">
+                      <div className="flex">
+                        <span className="w-28 text-slate-800">Tanggal</span>
+                        <span className="w-3">:</span>
+                        <span className="text-slate-900">{meta.tglInvoice}</span>
+                      </div>
+                      <div className="flex">
+                        <span className="w-28 text-slate-800">Kuitansi No</span>
+                        <span className="w-3">:</span>
+                        <span className="text-slate-900">{meta.noInvoice}</span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
-                <table className="w-full text-[10pt] mb-4 border-collapse">
-                  <tbody>
-                    <tr>
-                      <td className="py-1 w-44 align-top font-semibold">Sudah Terima Dari</td>
-                      <td className="py-1 w-4 align-top">:</td>
-                      <td className="py-1 font-bold">
-                        {settings.kepadaYth} ({settings.cqPejabat})
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-1 align-top font-semibold">Banyaknya Uang</td>
-                      <td className="py-1 align-top">:</td>
-                      <td className="py-1 italic font-semibold bg-slate-100 px-2">
-                        === {fin.terbilangNetto} ===
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-1 align-top font-semibold">Untuk Pembayaran</td>
-                      <td className="py-1 align-top">:</td>
-                      <td className="py-1">
-                        {settings.namaPaketDefault} sebanyak <strong>{fin.qty} ({fin.terbilangQty}) Unit</strong>{' '}
-                        berlokasi di {fullLokasi}.
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                {/* DITAGIHKAN KEPADA */}
+                <div className="bg-slate-900 text-white px-2.5 py-1 text-[8.5pt] font-normal uppercase tracking-wider">
+                  DITAGIHKAN KEPADA
+                </div>
+                <div className="text-[8.5pt] font-extralight mb-4">
+                  <div className="grid grid-cols-12 border-b border-slate-900 py-1.5 gap-3">
+                    <div className="col-span-5">
+                      <div className="text-slate-700">Nama Instansi</div>
+                      <div className="text-slate-900">{settings.kepadaYth}</div>
+                    </div>
+                    <div className="col-span-7">
+                      <div className="text-slate-700">Pejabat Penanggung Jawab</div>
+                      <div className="text-slate-900">
+                        <div>{settings.cqPejabat}</div>
+                        {satkerText && <div>{satkerText}</div>}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="border-b border-slate-900 py-1.5">
+                    <div className="text-slate-700">Alamat</div>
+                    <div className="text-slate-900">{settings.alamatTujuanSurat}</div>
+                  </div>
+                  <div className="grid grid-cols-12 border-b border-slate-900 py-1.5 gap-2">
+                    <div className="col-span-8">
+                      <span className="text-slate-700">No. Telp :</span>{' '}
+                      <span className="text-slate-900">-</span>
+                    </div>
+                    <div className="col-span-4">
+                      <span className="text-slate-700">E-mail :</span>{' '}
+                      <span className="text-slate-900">-</span>
+                    </div>
+                  </div>
+                </div>
 
-                <table className="w-full border-collapse border border-slate-900 text-[9.5pt] mb-5">
+                {/* Tabel Item Pekerjaan */}
+                <table className="w-full border-collapse border border-slate-900 text-[8.5pt] font-extralight mb-4">
                   <thead>
-                    <tr className="bg-slate-100">
-                      <th className="border border-slate-900 py-2 px-3 text-left">Uraian Rincian Tagihan</th>
-                      <th className="border border-slate-900 py-2 px-3 text-center w-24">Volume</th>
-                      <th className="border border-slate-900 py-2 px-3 text-right w-36">Harga Satuan</th>
-                      <th className="border border-slate-900 py-2 px-3 text-right w-40">Jumlah (Rp)</th>
+                    <tr className="bg-slate-900 text-white">
+                      <th className="border border-slate-900 py-1.5 px-2 w-10 text-center font-normal">No.</th>
+                      <th className="border border-slate-900 py-1.5 px-2.5 text-left font-normal">Keterangan</th>
+                      <th className="border border-slate-900 py-1.5 px-2 w-16 text-center font-normal">Unit</th>
+                      <th className="border border-slate-900 py-1.5 px-2 w-14 text-center font-normal">Qty</th>
+                      <th className="border border-slate-900 py-1.5 px-2.5 w-28 text-right font-normal">Harga / Unit</th>
+                      <th className="border border-slate-900 py-1.5 px-2.5 w-32 text-right font-normal">Total</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr>
-                      <td className="border border-slate-900 py-2 px-3">
-                        Pembangunan Huntara Type Single/Insitu (100% Selesai)
+                      <td className="border border-slate-900 py-2 px-2 text-center align-top">1.</td>
+                      <td className="border border-slate-900 py-2 px-2.5 align-top">
+                        <div className="text-slate-900">
+                          {settings.namaPaketDefault} (100% Selesai)
+                        </div>
+                        <div className="text-[8pt] text-slate-700 mt-0.5">{lokasiDenganRincian}</div>
                       </td>
-                      <td className="border border-slate-900 py-2 px-3 text-center font-mono tabular-nums">
-                        {fin.qty} Unit
+                      <td className="border border-slate-900 py-2 px-2 text-center align-top">Unit</td>
+                      <td className="border border-slate-900 py-2 px-2 text-center tabular-nums align-top">
+                        {fin.qty}
                       </td>
-                      <td className="border border-slate-900 py-2 px-3 text-right font-mono tabular-nums">
+                      <td className="border border-slate-900 py-2 px-2.5 text-right tabular-nums align-top">
                         {formatNumberDot(fin.hargaSatuan)}
                       </td>
-                      <td className="border border-slate-900 py-2 px-3 text-right font-mono font-bold tabular-nums">
+                      <td className="border border-slate-900 py-2 px-2.5 text-right tabular-nums align-top">
                         {formatNumberDot(fin.totalBruto)}
-                      </td>
-                    </tr>
-                    {printConfig.showInvoiceTaxNumbers && (
-                      <>
-                        <tr>
-                          <td colSpan={3} className="border border-slate-900 py-1.5 px-3 text-right">
-                            Dasar Pengenaan Pajak (DPP)
-                          </td>
-                          <td className="border border-slate-900 py-1.5 px-3 text-right font-mono tabular-nums">
-                            {formatNumberDot(fin.dpp)}
-                          </td>
-                        </tr>
-                        <tr>
-                          <td colSpan={3} className="border border-slate-900 py-1.5 px-3 text-right">
-                            Potongan PPN ({fin.ppnPersen}%)
-                          </td>
-                          <td className="border border-slate-900 py-1.5 px-3 text-right font-mono tabular-nums">
-                            ({formatNumberDot(fin.ppn)})
-                          </td>
-                        </tr>
-                        <tr>
-                          <td colSpan={3} className="border border-slate-900 py-1.5 px-3 text-right">
-                            Potongan PPh Final ({fin.pphPersen}%)
-                          </td>
-                          <td className="border border-slate-900 py-1.5 px-3 text-right font-mono tabular-nums">
-                            ({formatNumberDot(fin.pph)})
-                          </td>
-                        </tr>
-                      </>
-                    )}
-                    <tr className="bg-slate-100 font-bold">
-                      <td colSpan={3} className="border border-slate-900 py-2 px-3 text-right">
-                        JUMLAH YANG DITERIMA (NETTO)
-                      </td>
-                      <td className="border border-slate-900 py-2 px-3 text-right font-mono tabular-nums">
-                        {formatRupiah(fin.netto)}
                       </td>
                     </tr>
                   </tbody>
                 </table>
 
-                <div className="border border-slate-400 p-3 text-[9.5pt] mb-4">
-                  <div className="font-bold">Transfer Pembayaran ke Rekening:</div>
-                  <div>
-                    Bank: <strong>{vendor?.namaBank}</strong> · No. Rekening:{' '}
-                    <strong className="font-mono">{vendor?.noRekening}</strong> · a.n.{' '}
-                    <strong>{vendor?.atasNamaRekening}</strong>
+                {/* Catatan Rekening (Kiri) + Ringkasan Sub Total / PPn / PPh / Total / Dibulatkan (Kanan) */}
+                <div className="grid grid-cols-12 gap-5 items-start mb-4 font-extralight">
+                  <div className="col-span-7">
+                    <div className="border border-slate-400 p-3 text-[8.5pt] leading-relaxed">
+                      <div className="font-normal text-slate-900">Transfer Pembayaran ke Rekening:</div>
+                      <div className="mt-1 text-slate-900">
+                        Bank: <span className="font-normal">{vendor?.namaBank}</span> · No. Rekening:{' '}
+                        <span className="font-normal">{vendor?.noRekening}</span> · a.n.{' '}
+                        <span className="font-normal">{vendor?.atasNamaRekening}</span>
+                      </div>
+                    </div>
                   </div>
+                  <div className="col-span-5">
+                    <table className="w-full border-collapse text-[8.5pt]">
+                      <tbody>
+                        <tr className="border-t-2 border-b border-slate-900">
+                          <td className="py-1 text-slate-900">Sub Total</td>
+                          <td className="py-1 text-right tabular-nums">
+                            {formatNumberDot(fin.totalBruto)}
+                          </td>
+                        </tr>
+                        <tr className="border-b border-slate-900">
+                          <td className="py-1 text-slate-900">PPn ({fin.ppnPersen}%)</td>
+                          <td className="py-1 text-right tabular-nums">
+                            {printConfig.showInvoiceTaxNumbers ? `(${formatNumberDot(fin.ppn)})` : ''}
+                          </td>
+                        </tr>
+                        <tr className="border-b border-slate-900">
+                          <td className="py-1 text-slate-900">
+                            PPh ({String(fin.pphPersen).replace('.', ',')}%)
+                          </td>
+                          <td className="py-1 text-right tabular-nums">
+                            {printConfig.showInvoiceTaxNumbers ? `(${formatNumberDot(fin.pph)})` : ''}
+                          </td>
+                        </tr>
+                        <tr className="border-b border-slate-900">
+                          <td className="py-1 text-slate-900">Total</td>
+                          <td className="py-1 text-right tabular-nums">
+                            {formatNumberDot(printConfig.showInvoiceTaxNumbers ? fin.netto : fin.totalBruto)}
+                          </td>
+                        </tr>
+                        <tr className="border-b-2 border-slate-900">
+                          <td className="py-1 text-slate-900">Dibulatkan</td>
+                          <td className="py-1 text-right tabular-nums">
+                            {formatRupiah(printConfig.showInvoiceTaxNumbers ? fin.netto : fin.totalBruto)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Bar Hitam Terbilang */}
+                <div className="bg-slate-900 text-white px-3 py-1.5 text-[9pt] font-normal mb-6">
+                  Terbilang : {printConfig.showInvoiceTaxNumbers ? fin.terbilangNetto : fin.terbilangBruto}
                 </div>
 
                 {renderTtdBlock('right')}
@@ -406,7 +671,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                   <div>Kepada Yth.</div>
                   <div className="font-bold">{settings.kepadaYth}</div>
                   <div className="font-bold">{settings.cqPejabat}</div>
-                  <div>{settings.satkeruraian}</div>
+                  {satkerText && <div>{satkerText}</div>}
                   <div>di — {settings.alamatTujuanSurat}</div>
                 </div>
 
@@ -414,7 +679,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                   <p>Dengan hormat,</p>
                   <p>
                     Sehubungan dengan telah selesainya pelaksanaan fisik 100% {settings.namaPaketDefault} sebanyak{' '}
-                    <strong>{fin.qty} ({fin.terbilangQty}) Unit</strong> yang berlokasi di {fullLokasi}, bersama ini
+                    <strong>{fin.qty} ({fin.terbilangQty}) Unit</strong> yang berlokasi di {lokasiDenganRincian}, bersama ini
                     kami mengajukan permohonan pembayaran pekerjaan sebesar{' '}
                     <strong>
                       {formatRupiah(fin.totalBruto)} (Bruto) / {formatRupiah(fin.netto)} (Netto setelah pajak)
@@ -438,8 +703,8 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
               </div>
             )}
 
-            {/* 3. SPS & PERMOHONAN PEMERIKSAAN */}
-            {(showSps || showPemeriksaan) && (
+            {/* 3A. SURAT PEMBERITAHUAN SELESAI PEKERJAAN (SPS) */}
+            {showSps && (
               <div className="print-sheet">
                 {renderKopSurat()}
                 <div className="flex justify-between text-[10pt] mb-5">
@@ -451,13 +716,14 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                         <td className="font-mono font-bold">{meta.noSps}</td>
                       </tr>
                       <tr>
+                        <td>Lampiran</td>
+                        <td>:</td>
+                        <td>1 (Satu) Berkas</td>
+                      </tr>
+                      <tr>
                         <td>Perihal</td>
                         <td>:</td>
-                        <td className="font-bold">
-                          {showPemeriksaan && !showSps
-                            ? 'Permohonan Pemeriksaan Hasil Pekerjaan Huntara'
-                            : 'Surat Pemberitahuan Selesai Pekerjaan (100%)'}
-                        </td>
+                        <td className="font-bold">Surat Pemberitahuan Selesai Pekerjaan (100%)</td>
                       </tr>
                     </tbody>
                   </table>
@@ -466,20 +732,86 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                   </div>
                 </div>
                 <div className="mb-5 text-[10pt]">
-                  <div>Kepada Yth. {settings.kepadaYth}</div>
+                  <div>Kepada Yth.</div>
+                  <div className="font-bold">{settings.kepadaYth}</div>
                   <div className="font-bold">{settings.cqPejabat}</div>
+                  {satkerText && <div>{satkerText}</div>}
                   <div>di — {settings.alamatTujuanSurat}</div>
                 </div>
                 <div className="space-y-3 text-[10pt] text-justify leading-relaxed">
                   <p>Dengan hormat,</p>
                   <p>
-                    Dengan ini kami beritahukan bahwa {settings.namaPaketDefault} sebanyak{' '}
-                    <strong>{fin.qty} ({fin.terbilangQty}) Unit</strong> yang berlokasi di {fullLokasi} telah selesai
-                    dikerjakan 100% sesuai spesifikasi teknis dan Rencana Anggaran Biaya (RAB).
+                    Sehubungan dengan pelaksanaan paket{' '}
+                    <strong>
+                      {settings.namaPaketDefault} sebanyak {suratQty} ({terbilangAngka(suratQty)}) Unit
+                    </strong>{' '}
+                    yang berlokasi di {lokasiDenganRincian}, bersama ini kami memberitahukan bahwa pelaksanaan fisik di
+                    lapangan telah mencapai progres <strong>100% (selesai seluruhnya)</strong> sesuai volume, gambar,
+                    dan spesifikasi teknis pekerjaan.
                   </p>
                   <p>
-                    Sehubungan dengan hal tersebut, kami memohon kepada Tim Teknis / PPK BNPB untuk dapat melakukan
-                    pemeriksaan lapangan serta serah terima hasil pekerjaan sesuai daftar BNBA terlampir.
+                    Sebagai bahan verifikasi dan kelengkapan administrasi, bersama surat ini turut kami lampirkan
+                    daftar penerima manfaat (BNBA) serta dokumentasi progres pekerjaan di lapangan.
+                  </p>
+                  <p>
+                    Demikian surat pemberitahuan selesai pekerjaan ini kami sampaikan, atas perhatian dan kerja samanya
+                    kami ucapkan terima kasih.
+                  </p>
+                </div>
+                {renderTtdBlock('right')}
+              </div>
+            )}
+
+            {/* 3B. PERMOHONAN PEMERIKSAAN HASIL PEKERJAAN */}
+            {showPemeriksaan && (
+              <div className="print-sheet">
+                {renderKopSurat()}
+                <div className="flex justify-between text-[10pt] mb-5">
+                  <table>
+                    <tbody>
+                      <tr>
+                        <td className="w-24">Nomor</td>
+                        <td className="w-4">:</td>
+                        <td className="font-mono font-bold">{meta.noSps}</td>
+                      </tr>
+                      <tr>
+                        <td>Lampiran</td>
+                        <td>:</td>
+                        <td>1 (Satu) Berkas</td>
+                      </tr>
+                      <tr>
+                        <td>Perihal</td>
+                        <td>:</td>
+                        <td className="font-bold">Permohonan Pemeriksaan Hasil Pekerjaan Huntara</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <div>
+                    {vendor?.kotaTtd}, {meta.tglSps}
+                  </div>
+                </div>
+                <div className="mb-5 text-[10pt]">
+                  <div>Kepada Yth.</div>
+                  <div className="font-bold">{settings.kepadaYth}</div>
+                  <div className="font-bold">{settings.cqPejabat}</div>
+                  {satkerText && <div>{satkerText}</div>}
+                  <div>di — {settings.alamatTujuanSurat}</div>
+                </div>
+                <div className="space-y-3 text-[10pt] text-justify leading-relaxed">
+                  <p>Dengan hormat,</p>
+                  <p>
+                    Sehubungan dengan telah selesainya pelaksanaan fisik paket{' '}
+                    <strong>
+                      {settings.namaPaketDefault} sebanyak {suratQty} ({terbilangAngka(suratQty)}) Unit
+                    </strong>{' '}
+                    yang berlokasi di {lokasiDenganRincian} dengan progres mencapai <strong>100%</strong> sesuai volume,
+                    gambar, dan spesifikasi teknis pekerjaan, maka dengan ini kami mengajukan permohonan untuk dilakukan
+                    pemeriksaan hasil pekerjaan di lapangan oleh Tim Teknis / PPK sesuai daftar penerima manfaat (BNBA)
+                    terlampir.
+                  </p>
+                  <p>
+                    Demikian surat permohonan pemeriksaan ini kami sampaikan, atas perhatian dan kerja samanya kami
+                    ucapkan terima kasih.
                   </p>
                 </div>
                 {renderTtdBlock('right')}
@@ -499,28 +831,22 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                 <table className="w-full border-collapse border border-slate-900 text-[9pt]">
                   <thead>
                     <tr className="bg-slate-100">
-                      <th className="border border-slate-900 py-1.5 px-2 w-10">No</th>
-                      <th className="border border-slate-900 py-1.5 px-2 w-16">BNBA</th>
+                      <th className="border border-slate-900 py-1.5 px-2 w-12 text-center">No</th>
                       <th className="border border-slate-900 py-1.5 px-2 text-left">Nama Penerima</th>
-                      <th className="border border-slate-900 py-1.5 px-2 text-left">Desa / RT</th>
-                      <th className="border border-slate-900 py-1.5 px-2 text-center w-20">Progres</th>
-                      <th className="border border-slate-900 py-1.5 px-2 text-left">Keterangan</th>
+                      <th className="border border-slate-900 py-1.5 px-2 text-left">Desa/Kelurahan/RT</th>
+                      <th className="border border-slate-900 py-1.5 px-2 text-center w-24">Progres</th>
                     </tr>
                   </thead>
                   <tbody>
                     {targetUnits.map((u, idx) => (
                       <tr key={u.id}>
                         <td className="border border-slate-900 py-1 px-2 text-center font-mono">{idx + 1}</td>
-                        <td className="border border-slate-900 py-1 px-2 text-center font-mono">#{u.noBnba}</td>
                         <td className="border border-slate-900 py-1 px-2 font-semibold">{u.nama}</td>
                         <td className="border border-slate-900 py-1 px-2">
-                          Desa {u.desa}, RT {u.rt || '-'}
+                          {String(u.desa || '-').replace(/^Desa\s+/i, '')}, RT {u.rt || '-'}
                         </td>
                         <td className="border border-slate-900 py-1 px-2 text-center font-mono font-bold">
                           {u.progres}%
-                        </td>
-                        <td className="border border-slate-900 py-1 px-2 text-[8pt]">
-                          {u.perubahanDenah ? u.keteranganDenah || 'Perubahan Denah' : 'Sesuai Standar'}
                         </td>
                       </tr>
                     ))}
@@ -681,56 +1007,92 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
             {showDenah &&
               targetUnits.map((u) => (
                 <div key={u.id} className="print-sheet">
-                  {renderKopSurat()}
-                  <div className="text-center font-bold underline text-sm uppercase mb-5">
-                    SURAT PERNYATAAN PERUBAHAN DENAH HUNTARA
+                  <div className="text-center font-bold text-[11.5pt] uppercase leading-snug mb-7 mt-2">
+                    <div>SURAT PERNYATAAN PERUBAHAN DENAH BANGUNAN HUNIAN</div>
+                    <div>SEMENTARA (HUNTARA)</div>
                   </div>
-                  <p className="text-[10pt] mb-3">Saya yang bertanda tangan di bawah ini:</p>
-                  <table className="text-[10pt] mb-4">
+                  <p className="text-[10pt] mb-4">Saya yang bertanda tangan di bawah ini:</p>
+                  <table className="w-full text-[10pt] mb-5 border-collapse">
                     <tbody>
                       <tr>
-                        <td className="w-40 py-1">Nama Penerima</td>
-                        <td className="w-4">:</td>
-                        <td className="font-bold">{u.nama}</td>
+                        <td className="w-44 py-1.5 align-top">Nama</td>
+                        <td className="w-4 py-1.5 align-top">:</td>
+                        <td className="py-1.5 font-bold">{u.nama}</td>
                       </tr>
                       <tr>
-                        <td className="py-1">No. BNBA / Unit</td>
-                        <td>:</td>
-                        <td className="font-mono">
-                          #{u.noBnba} ({u.id})
+                        <td className="py-1.5 align-top">Tempat/Tanggal Lahir</td>
+                        <td className="py-1.5 align-top">:</td>
+                        <td className="py-1.5 tracking-wider">
+                          ....................................................................................
                         </td>
                       </tr>
                       <tr>
-                        <td className="py-1">Alamat</td>
-                        <td>:</td>
-                        <td>
-                          RT {u.rt || '-'}, Desa {u.desa}, Kec. {u.kecamatan}, {u.kabupaten}
+                        <td className="py-1.5 align-top">NIK</td>
+                        <td className="py-1.5 align-top">:</td>
+                        <td className="py-1.5 tracking-wider">
+                          ....................................................................................
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="py-1.5 align-top">Alamat</td>
+                        <td className="py-1.5 align-top">:</td>
+                        <td className="py-1.5 tracking-wider">
+                          ....................................................................................
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="py-1.5 align-top">No. HP</td>
+                        <td className="py-1.5 align-top">:</td>
+                        <td className="py-1.5 tracking-wider">
+                          ....................................................................................
                         </td>
                       </tr>
                     </tbody>
                   </table>
-                  <p className="text-[10pt] leading-relaxed text-justify mb-4">
-                    Menyatakan bahwa pada pembangunan Hunian Sementara (HUNTARA) milik saya terdapat penyesuaian/perubahan
-                    tata letak denah sesuai permintaan keluarga sebagai berikut:{' '}
-                    <strong>{u.keteranganDenah || 'Penyesuaian posisi sanitasi/dapur sesuai kondisi lahan'}</strong>.
-                  </p>
-                  <p className="text-[10pt] leading-relaxed text-justify">
-                    Demikian surat pernyataan ini dibuat dengan penuh kesadaran tanpa paksaan dari pihak manapun.
-                  </p>
-                  <div className="mt-12 flex justify-between text-[10pt]">
-                    <div className="text-center w-56">
-                      <div>Mengetahui,</div>
-                      <div className="font-bold">Pelaksana ({vendor?.nama})</div>
-                      <div className="h-16" />
-                      <div className="font-bold underline">{vendor?.direktur}</div>
-                    </div>
-                    <div className="text-center w-56">
-                      <div>
-                        {u.desa}, {meta.tglCover}
+
+                  <div className="text-[10pt] leading-relaxed text-justify space-y-2 mb-5">
+                    <p>
+                      Dengan ini menyatakan bahwa saya adalah warga terdampak bencana di Desa/Kelurahan{' '}
+                      {u.desa || '...............'}, Kecamatan {u.kecamatan || '...............'},{' '}
+                      {u.kabupaten || vendor?.kabupaten || 'Kabupaten Nagekeo'}.
+                    </p>
+                    <p>
+                      Sehubungan dengan pembangunan Hunian Sementara (Huntara) oleh Pemerintah, bersama ini saya
+                      menyatakan alasan perubahan pada denah rumah:
+                    </p>
+                  </div>
+
+                  <div className="space-y-4 mb-6">
+                    {[1, 2, 3, 4].map((num) => (
+                      <div key={num} className="flex items-start gap-3">
+                        <span className="w-5 pt-1 text-[10pt] shrink-0">{num}.</span>
+                        <div className="flex-1 space-y-5 pt-3">
+                          <div className="border-b border-slate-900" />
+                          <div className="border-b border-slate-900" />
+                        </div>
                       </div>
-                      <div className="font-bold">Pemilik / Penerima Manfaat</div>
-                      <div className="h-16" />
-                      <div className="font-bold underline">{u.nama}</div>
+                    ))}
+                  </div>
+
+                  <p className="text-[10pt] leading-relaxed text-justify mb-10">
+                    Pernyataan ini saya buat dengan sebenarnya, tanpa adanya paksaan dari pihak manapun, untuk
+                    dipergunakan sebagaimana mestinya.
+                  </p>
+
+                  <div className="mt-10 flex justify-between text-[10pt]">
+                    <div className="text-center w-64">
+                      <div>Mengetahui,</div>
+                      <div>Kepala Desa / Lurah {u.desa || '...............'}</div>
+                      <div className="h-20" />
+                      <div>( ....................................... )</div>
+                    </div>
+                    <div className="text-center w-64">
+                      <div>
+                        {u.desa || '...............'}, .......................... {new Date().getFullYear()}
+                      </div>
+                      <div>Yang Menyatakan,</div>
+                      <div className="h-20" />
+                      <div className="font-bold">( {u.nama} )</div>
                     </div>
                   </div>
                 </div>
