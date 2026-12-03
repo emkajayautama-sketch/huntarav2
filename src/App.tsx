@@ -30,10 +30,10 @@ import {
   UserAccount,
   Vendor,
 } from './types/huntara';
-import type { User as FirebaseUser } from 'firebase/auth';
 import { api, ApiHttpError, LoginResponse } from './services/api';
 import {
   getGoogleAccessToken,
+  GoogleAccountInfo,
   googleSignIn,
   googleSignOut,
   initGoogleAuth,
@@ -93,9 +93,10 @@ export default function App() {
   const [sheetRows, setSheetRows] = useState<GoogleSheetRow[]>([]);
   const [lastSheetSync, setLastSheetSync] = useState<string | null>(null);
   const [isPullingSheets, setIsPullingSheets] = useState(false);
-  const [googleUser, setGoogleUser] = useState<FirebaseUser | null>(null);
+  const [googleUser, setGoogleUser] = useState<GoogleAccountInfo | null>(null);
   const [googleConnected, setGoogleConnected] = useState(false);
   const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
+  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
   const [workspaceConfirm, setWorkspaceConfirm] = useState<{
     request: WorkspaceConfirmRequest;
     resolve: (confirmed: boolean) => void;
@@ -186,6 +187,7 @@ export default function App() {
       (user) => {
         setGoogleUser(user);
         setGoogleConnected(true);
+        setGoogleAuthError(null);
       },
       (user) => {
         setGoogleUser(user);
@@ -204,10 +206,12 @@ export default function App() {
 
   const handleGoogleSignIn = useCallback(async () => {
     setIsGoogleSigningIn(true);
+    setGoogleAuthError(null);
     try {
       const res = await googleSignIn();
       setGoogleUser(res.user);
       setGoogleConnected(true);
+      setGoogleAuthError(null);
       notify(
         `Terhubung ke Google Drive & Sheets sebagai ${res.user.email || res.user.displayName || 'Akun Google'}!`,
         'success'
@@ -217,7 +221,9 @@ export default function App() {
       if (code === 'auth/popup-closed-by-user') {
         notify('Login Google dibatalkan.', 'info');
       } else {
-        notify(err instanceof Error ? err.message : 'Gagal masuk dengan akun Google', 'error');
+        const msg = err instanceof Error ? err.message : 'Gagal masuk dengan akun Google';
+        setGoogleAuthError(msg);
+        notify(msg, 'error');
       }
     } finally {
       setIsGoogleSigningIn(false);
@@ -229,6 +235,7 @@ export default function App() {
       await googleSignOut();
       setGoogleUser(null);
       setGoogleConnected(false);
+      setGoogleAuthError(null);
       notify('Koneksi akun Google ditutup.', 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal keluar dari akun Google', 'error');
@@ -1583,6 +1590,7 @@ export default function App() {
               googleUser={googleUser}
               googleConnected={googleConnected}
               isGoogleSigningIn={isGoogleSigningIn}
+              googleAuthError={googleAuthError}
               onGoogleSignIn={handleGoogleSignIn}
               onGoogleSignOut={handleGoogleSignOut}
               onSaveConfig={handleSaveSheetsConfig}
@@ -1664,6 +1672,7 @@ export default function App() {
           googleUser={googleUser}
           googleConnected={googleConnected}
           isGoogleSigningIn={isGoogleSigningIn}
+          googleAuthError={googleAuthError}
           onGoogleSignIn={handleGoogleSignIn}
           onOpenSheetsSettings={() => {
             setQuickPhotoUnitId(null);

@@ -17,7 +17,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
+import type { GoogleAccountInfo } from '../services/googleWorkspace';
 import { DOC_SLOTS, DocSlotKey, Unit } from '../types/huntara';
 import { applyBnpbWatermark, getBrowserGpsString } from '../utils/watermark';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -40,9 +40,10 @@ interface QuickPhotoModalProps {
     cancelled?: boolean;
     errorMessage?: string;
   }>;
-  googleUser?: User | null;
+  googleUser?: GoogleAccountInfo | null;
   googleConnected?: boolean;
   isGoogleSigningIn?: boolean;
+  googleAuthError?: string | null;
   onGoogleSignIn?: () => Promise<void>;
   onOpenSheetsSettings?: () => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -60,6 +61,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
   googleUser,
   googleConnected = false,
   isGoogleSigningIn = false,
+  googleAuthError,
   onGoogleSignIn,
   onOpenSheetsSettings,
   onNotify,
@@ -399,6 +401,13 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
               />
             )}
           </div>
+
+          {googleAuthError && !googleConnected && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{googleAuthError}</span>
+            </div>
+          )}
 
           {uploadError && (
             <div

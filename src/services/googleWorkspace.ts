@@ -59,6 +59,41 @@ const STANDARD_HEADERS = [
   'FOLDER_GOOGLE_DRIVE',
 ];
 
+export interface GoogleAccountInfo {
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  authMode: 'firebase' | 'gis';
+}
+
+interface GisTokenResponse {
+  access_token?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisTokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        oauth2?: {
+          initTokenClient: (config: {
+            client_id: string;
+            scope: string;
+            callback: (resp: GisTokenResponse) => void;
+            error_callback?: (err: { type?: string; message?: string }) => void;
+          }) => GisTokenClient;
+          revoke?: (token: string, done?: () => void) => void;
+        };
+      };
+    };
+  }
+}
+
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
@@ -71,7 +106,162 @@ provider.setCustomParameters({ prompt: 'select_account' });
 // Strictly in-memory OAuth access token caching (never written to localStorage/sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedGisUser: GoogleAccountInfo | null = null;
+let firebaseOriginAuthorized: boolean | null = null;
+let originCheckStarted = false;
 const authExpiredListeners = new Set<() => void>();
+
+function matchAuthorizedDomain(expected: string, currentUrl: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(currentUrl);
+    if (!/^https?:/i.test(protocol)) return false;
+    if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(expected)) {
+      return hostname === expected;
+    }
+    const escaped = expected.replace(/\./g, '\\.');
+    const re = new RegExp(`^(.+\\.${escaped}|${escaped})$`, 'i');
+    return re.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function checkFirebaseOriginAuthorized(): Promise<boolean | null> {
+  if (typeof window === 'undefined' || !firebaseConfig.apiKey) return null;
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(firebaseConfig.apiKey)}`
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { authorizedDomains?: string[] };
+    const domains = Array.isArray(data.authorizedDomains) ? data.authorizedDomains : [];
+    const currentHref = window.location.href;
+    const ok = domains.some((d) => matchAuthorizedDomain(d, currentHref));
+    firebaseOriginAuthorized = ok;
+    return ok;
+  } catch {
+    return null;
+  }
+}
+
+function mapFirebaseUser(user: User): GoogleAccountInfo {
+  return {
+    email: user.email,
+    displayName: user.displayName,
+    photoURL: user.photoURL,
+    authMode: 'firebase',
+  };
+}
+
+async function loadGisScriptIfNeeded(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (window.google?.accounts?.oauth2) return;
+  await new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src*="accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      let attempts = 0;
+      const timer = window.setInterval(() => {
+        attempts++;
+        if (window.google?.accounts?.oauth2) {
+          window.clearInterval(timer);
+          resolve();
+        } else if (attempts > 40) {
+          window.clearInterval(timer);
+          reject(new Error('Google Identity Services belum siap.'));
+        }
+      }, 100);
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Gagal memuat skrip Google Identity Services.'));
+    document.head.appendChild(script);
+  });
+}
+
+async function fetchDriveUserProfile(token: string): Promise<GoogleAccountInfo> {
+  try {
+    const res = await fetch(
+      'https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress,photoLink)',
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (res.ok) {
+      const json = (await res.json()) as {
+        user?: { displayName?: string; emailAddress?: string; photoLink?: string };
+      };
+      return {
+        email: json.user?.emailAddress || null,
+        displayName: json.user?.displayName || 'Akun Google',
+        photoURL: json.user?.photoLink || null,
+        authMode: 'gis',
+      };
+    }
+  } catch {
+    // Ignore profile fetch failures
+  }
+  return {
+    email: null,
+    displayName: 'Akun Google',
+    photoURL: null,
+    authMode: 'gis',
+  };
+}
+
+function requestGisAccessTokenSync(): Promise<{ user: GoogleAccountInfo; accessToken: string }> {
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2 || !firebaseConfig.oAuthClientId) {
+    return Promise.reject(
+      new Error(
+        `Domain "${window.location.hostname}" belum diotorisasi pada Firebase Authentication (${firebaseConfig.projectId}).`
+      )
+    );
+  }
+  return new Promise((resolve, reject) => {
+    try {
+      const client = oauth2.initTokenClient({
+        client_id: firebaseConfig.oAuthClientId,
+        scope: SCOPES.join(' '),
+        callback: async (resp) => {
+          if (resp.error || !resp.access_token) {
+            reject(
+              new Error(
+                resp.error_description ||
+                  resp.error ||
+                  'Izin akses Google Drive & Sheets tidak diberikan.'
+              )
+            );
+            return;
+          }
+          cachedAccessToken = resp.access_token;
+          const profile = await fetchDriveUserProfile(resp.access_token);
+          cachedGisUser = profile;
+          resolve({ user: profile, accessToken: resp.access_token });
+        },
+        error_callback: (err) => {
+          if (err?.type === 'popup_closed') {
+            reject(new Error('Login Google dibatalkan (popup ditutup).'));
+          } else if (err?.type === 'popup_failed_to_open') {
+            reject(
+              new Error(
+                'Popup login Google diblokir browser. Klik tombol "Sign in with Google" sekali lagi atau izinkan popup untuk situs ini.'
+              )
+            );
+          } else {
+            reject(new Error(err?.message || 'Gagal membuka jendela login Google.'));
+          }
+        },
+      });
+      client.requestAccessToken({ prompt: 'select_account' });
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('Gagal memulai login Google OAuth.'));
+    }
+  });
+}
 
 export const onGoogleTokenExpired = (listener: () => void): (() => void) => {
   authExpiredListeners.add(listener);
@@ -82,51 +272,109 @@ export const onGoogleTokenExpired = (listener: () => void): (() => void) => {
 
 const invalidateToken = () => {
   cachedAccessToken = null;
+  cachedGisUser = null;
   authExpiredListeners.forEach((fn) => fn());
 };
 
 export const initGoogleAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: (user: User | null) => void
+  onAuthSuccess?: (user: GoogleAccountInfo, token: string) => void,
+  onAuthFailure?: (user: GoogleAccountInfo | null) => void
 ) => {
+  if (!originCheckStarted) {
+    originCheckStarted = true;
+    void checkFirebaseOriginAuthorized();
+    void loadGisScriptIfNeeded().catch(() => {});
+  }
+
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
       if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
+        onAuthSuccess?.(mapFirebaseUser(user), cachedAccessToken);
       } else if (!isSigningIn) {
         cachedAccessToken = null;
-        onAuthFailure?.(user);
+        onAuthFailure?.(mapFirebaseUser(user));
       }
+    } else if (cachedAccessToken && cachedGisUser) {
+      onAuthSuccess?.(cachedGisUser, cachedAccessToken);
     } else {
       cachedAccessToken = null;
+      cachedGisUser = null;
       onAuthFailure?.(null);
     }
   });
 };
 
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
+export const googleSignIn = async (): Promise<{ user: GoogleAccountInfo; accessToken: string }> => {
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Gagal mendapatkan token akses Google Drive & Sheets dari Firebase Auth.');
+
+    // If we already know this hostname is not in Firebase Authorized Domains and GIS is loaded,
+    // invoke GIS directly within the user's synchronous click gesture so popup isn't blocked.
+    if (firebaseOriginAuthorized === false && window.google?.accounts?.oauth2) {
+      return await requestGisAccessTokenSync();
     }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+
+    try {
+      const result = await signInWithPopup(auth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (!credential?.accessToken) {
+        throw new Error('Gagal mendapatkan token akses Google Drive & Sheets dari Firebase Auth.');
+      }
+      cachedAccessToken = credential.accessToken;
+      cachedGisUser = null;
+      return { user: mapFirebaseUser(result.user), accessToken: cachedAccessToken };
+    } catch (fbErr) {
+      const code = (fbErr as { code?: string })?.code || '';
+      const msg = fbErr instanceof Error ? fbErr.message : '';
+      const isUnauthorizedDomain =
+        code === 'auth/unauthorized-domain' || /unauthorized-domain/i.test(msg);
+      const isOperationNotAllowed =
+        code === 'auth/operation-not-allowed' || /operation-not-allowed/i.test(msg);
+
+      if (isUnauthorizedDomain || isOperationNotAllowed) {
+        if (isUnauthorizedDomain) {
+          firebaseOriginAuthorized = false;
+        }
+        try {
+          await loadGisScriptIfNeeded();
+          return await requestGisAccessTokenSync();
+        } catch (gisErr) {
+          const gisMsg = gisErr instanceof Error ? gisErr.message : '';
+          throw new Error(
+            gisMsg ||
+              `Domain "${currentHost}" belum diotorisasi di Firebase (${firebaseConfig.projectId}). Tambahkan "${currentHost}" ke Firebase Authentication > Authorized domains.`
+          );
+        }
+      }
+      throw fbErr;
+    }
   } finally {
     isSigningIn = false;
   }
 };
 
 export const googleSignOut = async (): Promise<void> => {
+  const tokenToRevoke = cachedAccessToken;
+  const wasGis = Boolean(cachedGisUser);
   cachedAccessToken = null;
+  cachedGisUser = null;
+  if (wasGis && tokenToRevoke && window.google?.accounts?.oauth2?.revoke) {
+    try {
+      window.google.accounts.oauth2.revoke(tokenToRevoke);
+    } catch {
+      // Ignore revoke error
+    }
+  }
   await auth.signOut();
 };
 
 export const getGoogleAccessToken = (): string | null => cachedAccessToken;
 
-export const getCurrentGoogleUser = (): User | null => auth.currentUser;
+export const getCurrentGoogleUser = (): GoogleAccountInfo | null => {
+  if (cachedGisUser) return cachedGisUser;
+  return auth.currentUser ? mapFirebaseUser(auth.currentUser) : null;
+};
 
 async function googleApiFetch(
   url: string,

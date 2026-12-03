@@ -16,9 +16,12 @@ import {
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
 import { api, SheetConnectionTestResponse } from '../services/api';
-import { getGoogleAccessToken, testGoogleWorkspaceDirect } from '../services/googleWorkspace';
+import {
+  getGoogleAccessToken,
+  GoogleAccountInfo,
+  testGoogleWorkspaceDirect,
+} from '../services/googleWorkspace';
 import { GoogleSheetRow, Unit } from '../types/huntara';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import {
@@ -45,9 +48,10 @@ interface GoogleSheetsViewProps {
   units: Unit[];
   lastSheetSync: string | null;
   isPulling: boolean;
-  googleUser: User | null;
+  googleUser: GoogleAccountInfo | null;
   googleConnected: boolean;
   isGoogleSigningIn: boolean;
+  googleAuthError?: string | null;
   onGoogleSignIn: () => Promise<void>;
   onGoogleSignOut: () => Promise<void>;
   onSaveConfig: (cfg: { webhookUrl: string; targetDriveFolderId: string; spreadsheetUrl?: string }) => Promise<void>;
@@ -67,6 +71,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
   googleUser,
   googleConnected,
   isGoogleSigningIn,
+  googleAuthError,
   onGoogleSignIn,
   onGoogleSignOut,
   onSaveConfig,
@@ -507,63 +512,75 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
             <div className="space-y-5 pt-4 border-t border-slate-100">
               {/* Direct Google Workspace OAuth Card */}
               <div
-                className={`rounded-xl border p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                className={`rounded-xl border p-4 space-y-3 ${
                   googleConnected
                     ? 'bg-emerald-50/80 border-emerald-200'
                     : 'bg-sky-50/80 border-sky-200'
                 }`}
               >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                        googleConnected
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-sky-700 text-white'
-                      }`}
-                    >
-                      {googleConnected ? 'Terhubung Langsung (Direkomendasikan)' : 'Koneksi Langsung Google Drive & Sheets'}
-                    </span>
-                    {googleConnected && googleUser?.email && (
-                      <span className="text-xs font-mono font-semibold text-emerald-900">
-                        {googleUser.email}
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                          googleConnected
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-sky-700 text-white'
+                        }`}
+                      >
+                        {googleConnected ? 'Terhubung Langsung (Direkomendasikan)' : 'Koneksi Langsung Google Drive & Sheets'}
                       </span>
+                      {googleConnected && googleUser?.email && (
+                        <span className="text-xs font-mono font-semibold text-emerald-900">
+                          {googleUser.email}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-700 leading-relaxed">
+                      {googleConnected
+                        ? 'Akun Google Anda aktif. Upload foto dokumentasi dan penyimpanan link ke Google Spreadsheet berjalan langsung melalui Google Drive API & Google Sheets API tanpa error Apps Script DriveApp.'
+                        : 'Masuk dengan akun Google Anda agar foto langsung terunggah ke Google Drive dan link foto langsung tercatat ke Google Spreadsheet (mengatasi error "Exception: Access denied: DriveApp").'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {googleConnected ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void runConnectionTest()}
+                          disabled={isTesting}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-xl hover:bg-emerald-100 cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
+                          <span>Uji Drive &amp; Sheet Langsung</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onGoogleSignOut()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-xl hover:bg-red-50 cursor-pointer"
+                        >
+                          <span>Keluar Google</span>
+                        </button>
+                      </>
+                    ) : (
+                      <GoogleSignInButton
+                        onClick={() => void onGoogleSignIn()}
+                        loading={isGoogleSigningIn}
+                      />
                     )}
                   </div>
-                  <p className="text-xs text-slate-700 leading-relaxed">
-                    {googleConnected
-                      ? 'Akun Google Anda aktif. Upload foto dokumentasi dan penyimpanan link ke Google Spreadsheet berjalan langsung melalui Google Drive API & Google Sheets API tanpa error Apps Script DriveApp.'
-                      : 'Masuk dengan akun Google Anda agar foto langsung terunggah ke Google Drive dan link foto langsung tercatat ke Google Spreadsheet (mengatasi error "Exception: Access denied: DriveApp").'}
-                  </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {googleConnected ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void runConnectionTest()}
-                        disabled={isTesting}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-xl hover:bg-emerald-100 cursor-pointer disabled:opacity-60"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
-                        <span>Uji Drive &amp; Sheet Langsung</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onGoogleSignOut()}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-xl hover:bg-red-50 cursor-pointer"
-                      >
-                        <span>Keluar Google</span>
-                      </button>
-                    </>
-                  ) : (
-                    <GoogleSignInButton
-                      onClick={() => void onGoogleSignIn()}
-                      loading={isGoogleSigningIn}
-                    />
-                  )}
-                </div>
+                {googleAuthError && !googleConnected && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="font-bold">Info Login Google ({typeof window !== 'undefined' ? window.location.hostname : ''})</div>
+                      <p className="text-red-800 leading-relaxed">{googleAuthError}</p>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <form onSubmit={handleSave} className="space-y-4">
