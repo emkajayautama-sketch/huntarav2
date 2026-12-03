@@ -1,22 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   CloudDownload,
   CloudUpload,
   Copy,
   Database,
   ExternalLink,
-  FileSpreadsheet,
   HardDrive,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Server,
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
+import { api, SheetConnectionTestResponse } from '../services/api';
 import { GoogleSheetRow, Unit } from '../types/huntara';
 import {
+  cleanWebhookUrl,
   DEFAULT_DRIVE_FOLDER_ID,
   DEFAULT_SPREADSHEET_URL,
   DEFAULT_WEBHOOK_URL,
@@ -66,6 +69,8 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
   const [search, setSearch] = useState('');
   const [activeSubTab, setActiveSubTab] = useState<'settings' | 'explorer' | 'script'>('settings');
   const [isPushingAll, setIsPushingAll] = useState(false);
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<SheetConnectionTestResponse | null>(null);
 
   useEffect(() => {
     setFolderInput(`https://drive.google.com/drive/folders/${targetDriveFolderId || DEFAULT_DRIVE_FOLDER_ID}`);
@@ -80,14 +85,66 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
   }, [spreadsheetUrl]);
 
   const normalizedFolderId = extractDriveFolderId(folderInput) || DEFAULT_DRIVE_FOLDER_ID;
+  const cleanedUrlInput = cleanWebhookUrl(urlInput);
+
+  const runConnectionTest = async (
+    testUrl = cleanedUrlInput,
+    testFolderId = normalizedFolderId,
+    testSheetUrl = sheetLinkInput.trim()
+  ) => {
+    setIsTesting(true);
+    try {
+      const res = await api.testGoogleSheetsConnection({
+        webhookUrl: testUrl,
+        targetFolderId: testFolderId,
+        spreadsheetId: testSheetUrl,
+      });
+      setTestResult(res);
+      if (res.ok) {
+        onNotify(res.message, 'success');
+      } else {
+        onNotify(res.message, 'error');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menguji koneksi server.';
+      setTestResult({
+        ok: false,
+        status: 'error',
+        webhookUrl: testUrl,
+        targetFolderId: testFolderId,
+        getOk: false,
+        totalRows: 0,
+        postOk: false,
+        driveOk: false,
+        driveAccessDenied: /access denied:\s*driveapp/i.test(msg),
+        message: msg,
+      });
+      onNotify(msg, 'error');
+    } finally {
+      setIsTesting(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleaned = cleanWebhookUrl(urlInput);
+    setUrlInput(cleaned);
     await onSaveConfig({
-      webhookUrl: urlInput.trim(),
+      webhookUrl: cleaned,
       targetDriveFolderId: normalizedFolderId,
       spreadsheetUrl: sheetLinkInput.trim(),
     });
+    await runConnectionTest(cleaned, normalizedFolderId, sheetLinkInput.trim());
+  };
+
+  const handleResetDefaultWebhook = async () => {
+    setUrlInput(DEFAULT_WEBHOOK_URL);
+    await onSaveConfig({
+      webhookUrl: DEFAULT_WEBHOOK_URL,
+      targetDriveFolderId: normalizedFolderId,
+      spreadsheetUrl: sheetLinkInput.trim(),
+    });
+    await runConnectionTest(DEFAULT_WEBHOOK_URL, normalizedFolderId, sheetLinkInput.trim());
   };
 
   const handleCopyScript = async () => {
@@ -492,16 +549,138 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
                       placeholder="https://script.google.com/macros/s/.../exec"
                       className="flex-1 px-4 py-2.5 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
                     />
-                    <button
-                      type="submit"
-                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-slate-900 rounded-xl hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-sm"
-                    >
-                      <Save className="w-4 h-4 text-orange-400" />
-                      <span>Simpan Pengaturan</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="submit"
+                        disabled={isTesting}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-slate-900 rounded-xl hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-sm disabled:opacity-60"
+                      >
+                        <Save className="w-4 h-4 text-orange-400" />
+                        <span>Simpan &amp; Uji Koneksi</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void runConnectionTest()}
+                        disabled={isTesting}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-sky-800 bg-sky-50 border border-sky-200 rounded-xl hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isTesting ? 'animate-spin' : ''}`} />
+                        <span>{isTesting ? 'Menguji...' : 'Uji Koneksi'}</span>
+                      </button>
+                      {cleanedUrlInput !== DEFAULT_WEBHOOK_URL && (
+                        <button
+                          type="button"
+                          onClick={() => void handleResetDefaultWebhook()}
+                          disabled={isTesting}
+                          title="Kembalikan URL Web App Apps Script bawaan yang sudah aktif"
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-300 rounded-xl hover:bg-slate-200 whitespace-nowrap shrink-0 cursor-pointer transition-colors disabled:opacity-60"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Reset Endpoint Bawaan</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {cleanedUrlInput && (!cleanedUrlInput.endsWith('/exec') || cleanedUrlInput !== urlInput) && (
+                    <p className="mt-1.5 text-[11px] text-amber-700 font-medium">
+                      {!cleanedUrlInput.endsWith('/exec')
+                        ? 'Perhatian: URL Web App Apps Script wajib berakhiran /exec (bukan /dev dan tanpa karakter tambahan di akhir).'
+                        : 'Karakter ekstra/spasi di pinggir URL akan otomatis dibersihkan saat disimpan.'}
+                    </p>
+                  )}
                 </div>
               </form>
+
+              {testResult && (
+                <div
+                  className={`rounded-xl border p-4 text-xs space-y-2.5 ${
+                    testResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold flex items-center gap-2">
+                      {testResult.ok ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                      )}
+                      <span>{testResult.message}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                      <span
+                        className={`px-2 py-0.5 rounded border ${
+                          testResult.getOk
+                            ? 'bg-white/80 border-emerald-300 text-emerald-800'
+                            : 'bg-white/80 border-red-300 text-red-800'
+                        }`}
+                      >
+                        Sheet (doGet): {testResult.getOk ? `OK (${testResult.totalRows} baris)` : 'GAGAL'}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded border ${
+                          testResult.driveOk
+                            ? 'bg-white/80 border-emerald-300 text-emerald-800'
+                            : testResult.needsScriptUpdate
+                              ? 'bg-amber-50 border-amber-300 text-amber-800'
+                              : 'bg-white/80 border-red-300 text-red-800'
+                        }`}
+                      >
+                        Drive (DriveApp):{' '}
+                        {testResult.driveOk
+                          ? `OK (${testResult.driveFolderName || 'Siap'})`
+                          : testResult.needsScriptUpdate
+                            ? 'Perlu v2.2'
+                            : 'DITOLAK'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {testResult.driveAccessDenied && (
+                    <div className="bg-white/90 border border-red-200 rounded-lg p-3 space-y-2 text-slate-800">
+                      <div className="font-bold text-red-800">
+                        Cara Mengatasi &ldquo;Exception: Access denied: DriveApp&rdquo; (1 Menit):
+                      </div>
+                      <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed">
+                        <li>
+                          Buka tab <strong>Kode Apps Script</strong> di atas, salin kode terbaru <strong>v2.2</strong>, lalu tempel ke Google Spreadsheet &gt; <strong>Ekstensi &gt; Apps Script</strong>.
+                        </li>
+                        <li>
+                          Di toolbar editor Apps Script, pilih fungsi{' '}
+                          <code className="px-1 py-0.5 bg-slate-100 rounded font-mono">otorisasiDriveDanSheet</code> lalu klik{' '}
+                          <strong>Jalankan (Run)</strong> 1x untuk menyetujui izin akses Google Drive &amp; Spreadsheet.
+                        </li>
+                        <li>
+                          Klik <strong>Terapkan &gt; Kelola penerapan &gt; Edit (ikon pensil)</strong>: pilih{' '}
+                          <strong>Versi baru</strong>, pastikan <em>Jalankan sebagai</em> = <strong>Saya (Me)</strong> dan{' '}
+                          <em>Yang memiliki akses</em> = <strong>Siapa saja (Anyone)</strong>, lalu klik <strong>Terapkan</strong>.
+                        </li>
+                      </ol>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setActiveSubTab('script')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-700 text-white text-[11px] font-semibold hover:bg-purple-800 cursor-pointer"
+                        >
+                          <Terminal className="w-3.5 h-3.5" />
+                          <span>Buka &amp; Salin Kode v2.2</span>
+                        </button>
+                        {cleanedUrlInput !== DEFAULT_WEBHOOK_URL && (
+                          <button
+                            type="button"
+                            onClick={() => void handleResetDefaultWebhook()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-white text-[11px] font-semibold hover:bg-slate-900 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Pakai Endpoint Bawaan Yang Sudah Aktif</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
                 <div className="text-xs text-slate-500">
@@ -685,13 +864,19 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               belum ada).
             </li>
             <li>
-              Klik menu <strong>Ekstensi &gt; Apps Script</strong>, hapus kode lama, lalu tempel kode lengkap v2.1 di bawah (memperbaiki pencocokan baris unit &amp; otomatis membuat baris baru jika unit belum ada di Sheet).
+              Klik menu <strong>Ekstensi &gt; Apps Script</strong>, hapus kode lama, lalu tempel kode lengkap <strong>v2.2</strong> di bawah.
+            </li>
+            <li>
+              <strong>Wajib 1x saja:</strong> Di dropdown fungsi editor Apps Script, pilih{' '}
+              <code className="px-1 py-0.5 bg-slate-100 rounded font-mono">otorisasiDriveDanSheet</code> lalu klik{' '}
+              <strong>Jalankan (Run)</strong> dan setujui izin akses Google Drive &amp; Spreadsheet agar tidak muncul error{' '}
+              <em>Access denied: DriveApp</em>.
             </li>
             <li>
               Jika baru pertama kali: klik <strong>Terapkan (Deploy) &gt; Penerapan Baru &gt; Aplikasi Web</strong>. Jika memperbarui script yang sudah ada: klik <strong>Terapkan &gt; Kelola penerapan &gt; ikon Edit (pensil) &gt; pilih &ldquo;Versi baru&rdquo; &gt; Terapkan</strong> agar URL <code>/exec</code> tetap sama.
             </li>
             <li>
-              Atur <em>Jalankan sebagai</em>: <strong>Saya</strong> dan <em>Yang memiliki akses</em>:{' '}
+              Atur <em>Jalankan sebagai</em>: <strong>Saya (Me)</strong> (jangan pilih <em>Pengguna yang mengakses</em>) dan <em>Yang memiliki akses</em>:{' '}
               <strong>Siapa saja (Anyone)</strong>, lalu salin URL <code>/exec</code> ke kolom pengaturan server di atas.
             </li>
           </ol>

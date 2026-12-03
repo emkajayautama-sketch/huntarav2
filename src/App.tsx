@@ -414,9 +414,16 @@ export default function App() {
       let updatedCount = 0;
       const latestDb = dbRef.current || currentDb;
       const nextUnits = latestDb.units.map((u) => {
-        const matched = rows.find(
-          (r) => String(r.ID_UNIT || '').trim().toLowerCase() === u.id.trim().toLowerCase()
-        );
+        const uIdNorm = u.id.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+        const uNameNorm = u.nama.trim().toLowerCase().replace(/\s+/g, ' ');
+        const matched = rows.find((r) => {
+          const rIdNorm = String(r.ID_UNIT || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (uIdNorm && rIdNorm && rIdNorm === uIdNorm) return true;
+          if (u.noBnba > 0 && Number(r.NO_BNBA) === u.noBnba) return true;
+          const rNameNorm = String(r.NAMA_PENERIMA || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          if (uNameNorm && rNameNorm && rNameNorm === uNameNorm) return true;
+          return false;
+        });
         if (!matched) return u;
 
         let changed = false;
@@ -490,9 +497,9 @@ export default function App() {
     unit: Unit,
     slotKey: DocSlotKey,
     dataUrl: string
-  ): Promise<{ ok: boolean; sheetVerified: boolean }> => {
+  ): Promise<{ ok: boolean; sheetVerified: boolean; errorMessage?: string }> => {
     const initialDb = dbRef.current || db;
-    if (!initialDb) return { ok: false, sheetVerified: false };
+    if (!initialDb) return { ok: false, sheetVerified: false, errorMessage: 'Database belum dimuat.' };
     const vendorName = initialDb.vendors.find((v) => v.id === unit.vendorId)?.nama || '';
     try {
       const res = await api.uploadPhotoToGoogleSheet({
@@ -542,25 +549,23 @@ export default function App() {
       }
 
       if (res.sheetVerified === false || res.unverifiedCors) {
-        notify(
+        const warnMsg =
           res.warning ||
-            res.message ||
-            'Foto masuk ke folder Drive, namun link belum tercatat di Google Sheet. Periksa/update Kode Apps Script.',
-          'error'
-        );
-        return { ok: true, sheetVerified: false };
+          res.message ||
+          'Foto masuk ke folder Drive, namun link belum tercatat di Google Sheet. Periksa/update Kode Apps Script.';
+        notify(warnMsg, 'error');
+        return { ok: true, sheetVerified: false, errorMessage: warnMsg };
       }
 
       notify('Foto tersimpan ke Google Drive & link terdaftar di Google Spreadsheet!', 'success');
       return { ok: true, sheetVerified: true };
     } catch (err) {
+      const errDetail = err instanceof Error ? err.message : 'Network error';
       notify(
-        `Foto tersimpan lokal, namun gagal kirim ke Google Drive/Sheet: ${
-          err instanceof Error ? err.message : 'Network error'
-        }`,
+        `Foto tersimpan lokal, namun gagal kirim ke Google Drive/Sheet: ${errDetail}`,
         'error'
       );
-      return { ok: false, sheetVerified: false };
+      return { ok: false, sheetVerified: false, errorMessage: errDetail };
     }
   };
 
@@ -591,12 +596,29 @@ export default function App() {
     };
   };
 
+  const uploadPendingLocalPhotosForUnit = async (unit: Unit): Promise<Unit> => {
+    let latestUnit = unit;
+    for (const slot of DOC_SLOTS) {
+      const val = latestUnit[slot.key];
+      if (typeof val === 'string' && val.startsWith('data:image/')) {
+        const res = await handleUploadSlotToGoogleSheet(latestUnit, slot.key, val);
+        if (res.ok) {
+          const refreshed = (dbRef.current || db)?.units.find((u) => u.id === latestUnit.id);
+          if (refreshed) latestUnit = refreshed;
+        }
+      }
+    }
+    return latestUnit;
+  };
+
   const handleSyncSingleUnitToSheet = async (unit: Unit) => {
     const currentDb = dbRef.current || db;
     if (!currentDb) return;
     try {
-      await api.syncUnitToGoogleSheet(buildUnitSyncPayload(currentDb, unit));
-      notify(`Unit #${unit.noBnba} (${unit.nama}) berhasil disinkronkan ke Google Spreadsheet.`, 'success');
+      const syncedUnit = await uploadPendingLocalPhotosForUnit(unit);
+      const latestDb = dbRef.current || currentDb;
+      await api.syncUnitToGoogleSheet(buildUnitSyncPayload(latestDb, syncedUnit));
+      notify(`Unit #${syncedUnit.noBnba} (${syncedUnit.nama}) berhasil disinkronkan ke Google Spreadsheet.`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal sinkron ke Google Sheet', 'error');
     }
@@ -606,21 +628,30 @@ export default function App() {
     const currentDb = dbRef.current || db;
     if (!currentDb) return;
     let ok = 0;
+    let failed = 0;
     for (const u of targetUnits) {
       try {
-        await api.syncUnitToGoogleSheet(buildUnitSyncPayload(currentDb, u));
+        const syncedUnit = await uploadPendingLocalPhotosForUnit(u);
+        const latestDb = dbRef.current || currentDb;
+        await api.syncUnitToGoogleSheet(buildUnitSyncPayload(latestDb, syncedUnit));
         ok++;
       } catch {
-        // continue batch
+        failed++;
       }
     }
-    notify(`Berhasil menyinkronkan ${ok}/${targetUnits.length} unit ke Google Spreadsheet.`, 'success');
+    notify(
+      failed > 0
+        ? `Sinkronisasi selesai: ${ok}/${targetUnits.length} unit berhasil, ${failed} unit gagal.`
+        : `Berhasil menyinkronkan ${ok}/${targetUnits.length} unit ke Google Spreadsheet.`,
+      failed > 0 && ok === 0 ? 'error' : 'success'
+    );
   };
 
   const handleUpdateUnit = async (updated: Unit, msg?: string) => {
-    if (!db) return;
-    const nextUnits = db.units.map((u) => (u.id === updated.id ? updated : u));
-    await persistState({ ...db, units: nextUnits }, msg);
+    const currentDb = dbRef.current || db;
+    if (!currentDb) return;
+    const nextUnits = currentDb.units.map((u) => (u.id === updated.id ? updated : u));
+    await persistState({ ...currentDb, units: nextUnits }, msg);
   };
 
   const handleSaveUnitModal = async (saved: Unit, isNew: boolean, syncToSheet: boolean) => {
@@ -1173,6 +1204,10 @@ export default function App() {
           onClose={() => setQuickPhotoUnitId(null)}
           onUpdateUnit={handleUpdateUnit}
           onUploadSlotToGoogleSheet={handleUploadSlotToGoogleSheet}
+          onOpenSheetsSettings={() => {
+            setQuickPhotoUnitId(null);
+            setActiveTab('sheets');
+          }}
           onNotify={notify}
         />
       )}

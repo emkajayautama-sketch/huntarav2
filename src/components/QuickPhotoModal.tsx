@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   Check,
   CloudUpload,
@@ -10,6 +11,7 @@ import {
   LocateFixed,
   Maximize2,
   RefreshCw,
+  Settings,
   Stamp,
   Trash2,
   Upload,
@@ -26,7 +28,8 @@ interface QuickPhotoModalProps {
     unit: Unit,
     slotKey: DocSlotKey,
     dataUrl: string
-  ) => Promise<{ ok: boolean; sheetVerified: boolean }>;
+  ) => Promise<{ ok: boolean; sheetVerified: boolean; errorMessage?: string }>;
+  onOpenSheetsSettings?: () => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -38,6 +41,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
   onClose,
   onUpdateUnit,
   onUploadSlotToGoogleSheet,
+  onOpenSheetsSettings,
   onNotify,
 }) => {
   const [activeStage, setActiveStage] = useState<'0%' | '50%' | '100%'>('100%');
@@ -47,6 +51,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
   const [syncingAll, setSyncingAll] = useState(false);
   const [previewSlot, setPreviewSlot] = useState<{ label: string; url: string } | null>(null);
   const [brokenSlots, setBrokenSlots] = useState<Record<string, boolean>>({});
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const stageSlots = DOC_SLOTS.filter((s) => s.stage === activeStage);
 
@@ -97,10 +102,17 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
       };
 
       setBrokenSlots((prev) => ({ ...prev, [slotKey]: false }));
+      setUploadError(null);
       await onUpdateUnit(updated, `Foto ${slotMeta?.label || slotKey} disimpan`);
       onNotify(`Foto ${slotMeta?.label || slotKey} disimpan. Mengunggah ke Google Drive & Sheet...`, 'info');
 
-      await onUploadSlotToGoogleSheet(updated, slotKey, finalDataUrl);
+      const uploadRes = await onUploadSlotToGoogleSheet(updated, slotKey, finalDataUrl);
+      if (!uploadRes.ok || !uploadRes.sheetVerified) {
+        setUploadError(
+          uploadRes.errorMessage ||
+            'Foto tersimpan lokal, namun link belum tercatat di Google Sheet.'
+        );
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal memproses foto', 'error');
     } finally {
@@ -144,8 +156,10 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
     }
 
     setSyncingAll(true);
+    setUploadError(null);
     let driveCount = 0;
     let sheetCount = 0;
+    let lastErr: string | undefined;
     try {
       for (const s of localSlots) {
         const val = unit[s.key];
@@ -154,18 +168,24 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
           if (result.ok) {
             driveCount++;
             if (result.sheetVerified) sheetCount++;
+            else if (result.errorMessage) lastErr = result.errorMessage;
+          } else if (result.errorMessage) {
+            lastErr = result.errorMessage;
           }
         }
       }
       if (sheetCount === localSlots.length) {
         onNotify(`Selesai! ${sheetCount}/${localSlots.length} foto masuk ke Google Drive & terdaftar di Spreadsheet.`, 'success');
       } else if (driveCount > 0) {
-        onNotify(
-          `${driveCount}/${localSlots.length} foto masuk Google Drive, ${sheetCount}/${localSlots.length} terverifikasi di Sheet. Pastikan Apps Script sudah versi v2.1.`,
-          'error'
-        );
+        const msg =
+          lastErr ||
+          `${driveCount}/${localSlots.length} foto masuk Google Drive, ${sheetCount}/${localSlots.length} terverifikasi di Sheet. Pastikan Apps Script sudah versi v2.2.`;
+        setUploadError(msg);
+        onNotify(msg, 'error');
       } else {
-        onNotify('Gagal mengirim foto lokal ke Google Drive & Sheet.', 'error');
+        const msg = lastErr || 'Gagal mengirim foto lokal ke Google Drive & Sheet.';
+        setUploadError(msg);
+        onNotify(msg, 'error');
       }
     } finally {
       setSyncingAll(false);
@@ -294,7 +314,38 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
         </div>
 
         {/* Grid 2x2 Bersih Tanpa Nested Card Berlebihan */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {uploadError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 p-3.5 text-xs text-red-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold">Gagal Menyimpan Link Foto ke Google Drive / Sheet</div>
+                  <p className="text-red-800 leading-relaxed">{uploadError}</p>
+                  {/access denied:\s*driveapp/i.test(uploadError) && (
+                    <p className="text-[11px] text-red-700">
+                      Penyebab: Web App Apps Script belum diotorisasi untuk Google Drive atau diset bukan{' '}
+                      <strong>Jalankan sebagai: Saya (Me)</strong>.
+                    </p>
+                  )}
+                </div>
+              </div>
+              {onOpenSheetsSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSheetsSettings}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Perbaiki di Pengaturan Server</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             {stageSlots.map((slot) => {
               const currentUrl = unit[slot.key];

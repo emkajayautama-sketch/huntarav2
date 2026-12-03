@@ -218,6 +218,12 @@ export function extractSpreadsheetId(input: string): string {
   return trimmed;
 }
 
+export function cleanWebhookUrl(input: string): string {
+  return (input || '')
+    .trim()
+    .replace(/^[<"'\s]+|[>"'\s]+$/g, '');
+}
+
 export const DEFAULT_WEBHOOK_URL =
   'https://script.google.com/macros/s/AKfycbw38lMkKGRhGpacS4YajfETX56nZcte4oGBR7xBOV-DIW1BjLzV6Xlb58N4wQxnX3d1/exec';
 export const DEFAULT_SPREADSHEET_URL =
@@ -243,9 +249,16 @@ export function parseSheetProgressPercent(raw: unknown): number | null {
 export const GOOGLE_APPS_SCRIPT_CODE = `/**
  * ==============================================================================
  * SISTEM INFORMASI MANAJEMEN HUNTARA BNPB - PROV. NTT
- * SCRIPT JEMBATAN WEBHOOK (GOOGLE APPS SCRIPT) v2.1
+ * SCRIPT JEMBATAN WEBHOOK (GOOGLE APPS SCRIPT) v2.2
  * TARGET FOLDER DRIVE: https://drive.google.com/drive/folders/1wSk1Z2u4vO2JJSRq8rpw4YHuKp2SW52u
  * TANPA LOGIN GOOGLE / TANPA FIREBASE / TANPA GOOGLE CLOUD CONSOLE
+ * ==============================================================================
+ * PENTING SAAT DEPLOY:
+ * 1. Jalankan fungsi "otorisasiDriveDanSheet" 1x di editor Apps Script (Klik Run)
+ *    untuk menyetujui izin Google Drive & Spreadsheet.
+ * 2. Klik Terapkan (Deploy) > Aplikasi Web:
+ *    - Jalankan sebagai (Execute as): SAYA (Me)  <-- WAJIB! Jangan pilih "Pengguna yang mengakses"
+ *    - Yang memiliki akses (Who has access): SIAPA SAJA (Anyone)
  * ==============================================================================
  */
 
@@ -262,6 +275,23 @@ const STANDARD_HEADERS = [
   "FOTO_100_DEPAN", "FOTO_100_SAMPING", "FOTO_100_DALAM", "FOTO_100_MCK",
   "PERUBAHAN_DENAH", "KETERANGAN_DENAH", "TANGGAL_UPDATE", "FOLDER_GOOGLE_DRIVE"
 ];
+
+/**
+ * Jalankan fungsi ini SEKALI di editor Apps Script (klik tombol Run/Jalankan)
+ * agar Google memunculkan dialog izin akses Google Drive & Google Spreadsheet.
+ */
+function otorisasiDriveDanSheet() {
+  var ss = getTargetSpreadsheet("");
+  var root = getTargetRootFolder(MAIN_FOLDER_ID);
+  Logger.log("Otorisasi BERHASIL. Spreadsheet: " + (ss ? ss.getName() : "-") + ", Folder Drive: " + root.getName());
+}
+
+function extractFolderIdClean(raw) {
+  var val = String(raw || "").trim();
+  if (!val) return "";
+  var m = val.match(/\\/folders\\/([a-zA-Z0-9_-]+)/) || val.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  return m && m[1] ? m[1] : val;
+}
 
 function getTargetSpreadsheet(overrideSpreadsheetId) {
   var id = String(overrideSpreadsheetId || "").trim();
@@ -287,12 +317,17 @@ function getTargetSheet(ss) {
 }
 
 function getTargetRootFolder(overrideFolderId) {
-  const folderId = overrideFolderId || MAIN_FOLDER_ID;
-  try {
-    if (folderId) {
+  var folderId = extractFolderIdClean(overrideFolderId) || MAIN_FOLDER_ID;
+  if (folderId) {
+    try {
       return DriveApp.getFolderById(folderId);
+    } catch (e) {
+      var msg = String(e && e.message ? e.message : e);
+      if (msg.indexOf("Access denied") !== -1) {
+        throw e;
+      }
     }
-  } catch (e) {}
+  }
   return getOrCreateFolder(DriveApp.getRootFolder(), MAIN_FOLDER_NAME);
 }
 
@@ -430,6 +465,8 @@ function doPost(e) {
       return handlePhotoUpload(payload);
     } else if (action === "sync_unit") {
       return handleUnitSync(payload);
+    } else if (action === "test_connection") {
+      return handleTestConnection(payload);
     }
 
     return ContentService.createTextOutput(JSON.stringify({
@@ -444,6 +481,41 @@ function doPost(e) {
   }
 }
 
+function handleTestConnection(payload) {
+  var ss = getTargetSpreadsheet(payload.spreadsheetId);
+  var spreadsheetOk = Boolean(ss);
+  var spreadsheetName = ss ? ss.getName() : "";
+  var spreadsheetUrl = ss ? ss.getUrl() : "";
+  var driveOk = false;
+  var driveFolderName = "";
+  var driveError = "";
+
+  try {
+    var root = getTargetRootFolder(payload.targetFolderId);
+    driveOk = true;
+    driveFolderName = root.getName();
+  } catch (err) {
+    driveOk = false;
+    driveError = err.toString();
+  }
+
+  return ContentService.createTextOutput(JSON.stringify({
+    status: spreadsheetOk && driveOk ? "success" : "error",
+    version: "2.2",
+    spreadsheetOk: spreadsheetOk,
+    spreadsheetName: spreadsheetName,
+    spreadsheetUrl: spreadsheetUrl,
+    driveOk: driveOk,
+    driveFolderName: driveFolderName,
+    driveError: driveError,
+    message: !driveOk
+      ? "Spreadsheet terhubung, tetapi izin Google Drive gagal: " + driveError
+      : !spreadsheetOk
+        ? "Izin Drive OK, tetapi Spreadsheet tidak dapat dibuka."
+        : "Koneksi Spreadsheet & Google Drive aktif dan siap menyimpan foto!"
+  })).setMimeType(ContentService.MimeType.JSON);
+}
+
 function handlePhotoUpload(payload) {
   const {
     unitId, noBnba, slotKey, dataUrl, recipientName, desa, kecamatan,
@@ -451,7 +523,16 @@ function handlePhotoUpload(payload) {
   } = payload;
   if (!dataUrl) throw new Error("Data foto (dataUrl) kosong");
 
-  const mainFolder = getTargetRootFolder(targetFolderId);
+  var mainFolder;
+  try {
+    mainFolder = getTargetRootFolder(targetFolderId);
+  } catch (driveErr) {
+    throw new Error(
+      driveErr.toString() +
+      " | Solusi: Di Google Apps Script, ubah Deploy > 'Jalankan sebagai' menjadi 'Saya (Me)', lalu jalankan fungsi 'otorisasiDriveDanSheet' 1x."
+    );
+  }
+
   const folderDesa = getOrCreateFolder(mainFolder, desa || "Umum");
   const folderUnit = getOrCreateFolder(
     folderDesa,
@@ -471,7 +552,11 @@ function handlePhotoUpload(payload) {
   decodedBlob.setName(fileName);
 
   const file = folderUnit.createFile(decodedBlob);
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (shareErr) {
+    // Abaikan jika kebijakan domain Google Workspace membatasi setSharing publik
+  }
 
   const fileUrl = file.getUrl();
   const directThumbnailUrl = "https://lh3.googleusercontent.com/d/" + file.getId();

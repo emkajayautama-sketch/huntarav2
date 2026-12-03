@@ -1,10 +1,10 @@
-import {
+import type {
   AiSecurityAnalysisResult,
   AiSecurityFinding,
   SecurityAuditCheck,
   SecurityConfig,
   ServerAuditReport,
-} from '../types/huntara';
+} from '../types/huntara.ts';
 
 export const DEFAULT_SECURITY_HEADERS = [
   'X-Content-Type-Options: nosniff',

@@ -1,6 +1,12 @@
 import seedDatabase from '../data/seedDatabase.json';
 import { DatabaseState, GoogleSheetRow, UserAccount } from '../types/huntara';
-import { DEFAULT_DRIVE_FOLDER_ID, DEFAULT_SPREADSHEET_URL, DEFAULT_WEBHOOK_URL } from '../utils/formatters';
+import {
+  cleanWebhookUrl,
+  DEFAULT_DRIVE_FOLDER_ID,
+  DEFAULT_SPREADSHEET_URL,
+  DEFAULT_WEBHOOK_URL,
+  extractDriveFolderId,
+} from '../utils/formatters';
 import { buildSecurityAuditReport, runLocalSecurityAnalysis } from '../utils/securityAnalyzer';
 
 const LEGACY_WEBHOOK_PREFIXES = [
@@ -86,6 +92,24 @@ export interface SheetSyncUnitResponse {
   matchedRow?: number;
   spreadsheetUrl?: string;
   unverifiedCors?: boolean;
+}
+
+export interface SheetConnectionTestResponse {
+  ok: boolean;
+  status: 'success' | 'error';
+  webhookUrl: string;
+  targetFolderId: string;
+  getOk: boolean;
+  totalRows: number;
+  spreadsheetName?: string;
+  spreadsheetUrl?: string;
+  getError?: string;
+  postOk: boolean;
+  driveOk: boolean;
+  driveFolderName?: string;
+  needsScriptUpdate?: boolean;
+  driveAccessDenied?: boolean;
+  message: string;
 }
 
 function stripUserCredentials(user: UserAccount): UserAccount {
@@ -378,7 +402,7 @@ export const api = {
   },
 
   async pullGoogleSheets(webhookUrl?: string, spreadsheetId?: string): Promise<SheetPullResponse> {
-    const effectiveUrl = (webhookUrl || '').trim() || DEFAULT_WEBHOOK_URL;
+    const effectiveUrl = cleanWebhookUrl(webhookUrl || '') || DEFAULT_WEBHOOK_URL;
     const params = new URLSearchParams({ webhookUrl: effectiveUrl });
     if (spreadsheetId && spreadsheetId.trim()) {
       params.set('spreadsheetId', spreadsheetId.trim());
@@ -416,6 +440,26 @@ export const api = {
     return json;
   },
 
+  async testGoogleSheetsConnection(payload: {
+    webhookUrl?: string;
+    targetFolderId?: string;
+    spreadsheetId?: string;
+  }): Promise<SheetConnectionTestResponse> {
+    const effectiveUrl = cleanWebhookUrl(payload.webhookUrl || '') || DEFAULT_WEBHOOK_URL;
+    const effectiveFolderId = extractDriveFolderId(payload.targetFolderId || '') || DEFAULT_DRIVE_FOLDER_ID;
+    const res = await tryJsonFetch<SheetConnectionTestResponse>('/api/sheets/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        webhookUrl: effectiveUrl,
+        targetFolderId: effectiveFolderId,
+        spreadsheetId: payload.spreadsheetId || '',
+      }),
+    });
+    if (res) return res;
+    throw new Error('Server backend tidak merespon uji koneksi.');
+  },
+
   async uploadPhotoToGoogleSheet(payload: {
     webhookUrl?: string;
     targetFolderId?: string;
@@ -430,8 +474,8 @@ export const api = {
     vendorName?: string;
     progressPercent: number;
   }): Promise<SheetPhotoUploadResponse> {
-    const effectiveUrl = (payload.webhookUrl || '').trim() || DEFAULT_WEBHOOK_URL;
-    const effectiveFolderId = (payload.targetFolderId || '').trim() || DEFAULT_DRIVE_FOLDER_ID;
+    const effectiveUrl = cleanWebhookUrl(payload.webhookUrl || '') || DEFAULT_WEBHOOK_URL;
+    const effectiveFolderId = extractDriveFolderId(payload.targetFolderId || '') || DEFAULT_DRIVE_FOLDER_ID;
 
     try {
       const proxyRes = await tryJsonFetch<SheetPhotoUploadResponse>('/api/sheets/upload-photo', {
@@ -513,7 +557,7 @@ export const api = {
     folderDriveUrl?: string;
     photos?: Record<string, string>;
   }): Promise<SheetSyncUnitResponse> {
-    const effectiveUrl = (payload.webhookUrl || '').trim() || DEFAULT_WEBHOOK_URL;
+    const effectiveUrl = cleanWebhookUrl(payload.webhookUrl || '') || DEFAULT_WEBHOOK_URL;
 
     try {
       const proxyRes = await tryJsonFetch<SheetSyncUnitResponse>('/api/sheets/sync-unit', {

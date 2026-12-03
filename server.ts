@@ -9,7 +9,7 @@ import {
   buildSecurityAuditReport,
   DEFAULT_SECURITY_HEADERS,
   runLocalSecurityAnalysis,
-} from './src/utils/securityAnalyzer';
+} from './src/utils/securityAnalyzer.ts';
 
 dotenv.config();
 
@@ -137,10 +137,16 @@ function getLanUrls(port: number): string[] {
   return urls;
 }
 
+function cleanGasWebhookUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '';
+  return rawUrl.trim().replace(/^[<"'\s]+|[>"'\s]+$/g, '');
+}
+
 function isValidGasWebhookUrl(rawUrl: unknown): rawUrl is string {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  const cleaned = cleanGasWebhookUrl(rawUrl);
+  if (!cleaned) return false;
   try {
-    const parsed = new URL(rawUrl.trim());
+    const parsed = new URL(cleaned);
     if (parsed.protocol !== 'https:') return false;
     return (
       parsed.hostname === 'script.google.com' ||
@@ -153,12 +159,12 @@ function isValidGasWebhookUrl(rawUrl: unknown): rawUrl is string {
 
 function resolveWebhookUrl(providedUrl?: unknown): string {
   if (isValidGasWebhookUrl(providedUrl)) {
-    return providedUrl.trim();
+    return cleanGasWebhookUrl(providedUrl);
   }
   const db = readDb();
   const saved = db.settings?.webhookUrl;
   if (isValidGasWebhookUrl(saved)) {
-    return saved.trim();
+    return cleanGasWebhookUrl(saved);
   }
   return EMBEDDED_WEBHOOK_URL;
 }
@@ -505,7 +511,17 @@ async function startServer() {
     try {
       const body = req.body || {};
       const db = readDb();
-      if (body.settings && typeof body.settings === 'object') db.settings = body.settings;
+      if (body.settings && typeof body.settings === 'object') {
+        const nextSettings = { ...body.settings } as Record<string, unknown>;
+        if (typeof nextSettings.webhookUrl === 'string') {
+          nextSettings.webhookUrl = cleanGasWebhookUrl(nextSettings.webhookUrl);
+        }
+        if (typeof nextSettings.targetDriveFolderId === 'string') {
+          nextSettings.targetDriveFolderId =
+            extractDriveFolderIdParam(nextSettings.targetDriveFolderId) || EMBEDDED_DRIVE_FOLDER_ID;
+        }
+        db.settings = nextSettings;
+      }
       if (Array.isArray(body.vendors)) db.vendors = body.vendors;
       if (Array.isArray(body.units)) db.units = body.units;
       if (Array.isArray(body.batches)) db.batches = body.batches;
@@ -620,6 +636,14 @@ async function startServer() {
     return m && m[1] ? m[1] : "";
   }
 
+  function extractDriveFolderIdParam(raw: unknown): string {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    const m = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/) || trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    return m && m[1] ? m[1] : trimmed;
+  }
+
   function extractSpreadsheetIdParam(raw: unknown): string {
     if (typeof raw !== "string") return "";
     const trimmed = raw.trim();
@@ -706,6 +730,128 @@ async function startServer() {
     }
   });
 
+  // API: Google Sheets & Drive Diagnostic Test — Verify doGet + doPost + DriveApp permissions
+  app.post("/api/sheets/test", requireAuth, async (req, res) => {
+    const { webhookUrl: providedUrl, targetFolderId: providedFolderId, spreadsheetId: providedSheetId } =
+      req.body || {};
+    const cleanedProvided = cleanGasWebhookUrl(providedUrl);
+    if (cleanedProvided && !isValidGasWebhookUrl(cleanedProvided)) {
+      res.status(400).json({
+        ok: false,
+        status: "error",
+        message: "URL Webhook harus menggunakan HTTPS script.google.com/macros/s/.../exec",
+      });
+      return;
+    }
+
+    const webhookUrl = resolveWebhookUrl(cleanedProvided);
+    const db = readDb();
+    const resolvedFolderId =
+      extractDriveFolderIdParam(providedFolderId || db.settings?.targetDriveFolderId) ||
+      EMBEDDED_DRIVE_FOLDER_ID;
+    const resolvedSpreadsheetId = extractSpreadsheetIdParam(providedSheetId || db.settings?.spreadsheetId);
+
+    const endsWithDev = /\/dev(?:\?|$)/i.test(webhookUrl);
+    const endsWithExec = /\/exec(?:\?|$)/i.test(webhookUrl);
+    if (endsWithDev || !endsWithExec) {
+      res.status(400).json({
+        ok: false,
+        status: "error",
+        message: endsWithDev
+          ? "URL Webhook berakhiran /dev (khusus editor). Gunakan URL Deployment produksi yang berakhiran /exec."
+          : "URL Webhook Google Apps Script tidak berakhiran /exec. Periksa kembali hasil salin URL Web App.",
+      });
+      return;
+    }
+
+    let getOk = false;
+    let totalRows = 0;
+    let spreadsheetName = "";
+    let spreadsheetUrl = "";
+    let getError = "";
+
+    try {
+      const pullRes = await fetchSheetRowsFromGas(webhookUrl, resolvedSpreadsheetId);
+      if (pullRes.response.ok && pullRes.json?.status === "success") {
+        getOk = true;
+        totalRows = Array.isArray(pullRes.json?.data) ? pullRes.json.data.length : Number(pullRes.json?.total || 0);
+        spreadsheetName = String(pullRes.json?.spreadsheetName || "");
+        spreadsheetUrl = String(pullRes.json?.spreadsheetUrl || "");
+      } else {
+        getError = pullRes.json?.message || `HTTP ${pullRes.response.status}`;
+      }
+    } catch (err) {
+      getError =
+        err instanceof SyntaxError
+          ? 'Respon doGet bukan JSON (pastikan akses Web App diset "Siapa saja / Anyone").'
+          : err instanceof Error
+            ? err.message
+            : "Gagal menghubungi doGet";
+    }
+
+    let postOk = false;
+    let driveOk = false;
+    let driveFolderName = "";
+    let postMessage = "";
+    let needsScriptUpdate = false;
+
+    try {
+      const postRes = await fetch(webhookUrl, {
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        signal: AbortSignal.timeout(25000),
+        body: JSON.stringify({
+          action: "test_connection",
+          targetFolderId: resolvedFolderId,
+          spreadsheetId: resolvedSpreadsheetId,
+        }),
+      });
+      const text = await postRes.text();
+      try {
+        const json = JSON.parse(text);
+        if (json?.status === "success") {
+          postOk = true;
+          driveOk = json?.driveOk !== false;
+          driveFolderName = String(json?.driveFolderName || "");
+          postMessage = String(json?.message || "Koneksi Spreadsheet & Google Drive aktif!");
+        } else if (String(json?.message || "").includes("Action tidak dikenal")) {
+          postOk = true;
+          needsScriptUpdate = true;
+          postMessage =
+            "Endpoint aktif (versi Apps Script lama v2.1). Perbarui kode ke v2.2 untuk cek izin DriveApp otomatis.";
+        } else {
+          postMessage = String(json?.message || json?.driveError || "Gagal uji koneksi doPost.");
+        }
+      } catch {
+        postMessage = 'Respon doPost bukan JSON. Pastikan akses Web App "Siapa saja (Anyone)".';
+      }
+    } catch (err) {
+      postMessage = err instanceof Error ? err.message : "Gagal menghubungi doPost";
+    }
+
+    const driveAccessDenied = /access denied:\s*driveapp/i.test(`${getError} ${postMessage}`);
+    res.json({
+      ok: getOk && postOk && (driveOk || needsScriptUpdate),
+      status: getOk && postOk && (driveOk || needsScriptUpdate) ? "success" : "error",
+      webhookUrl,
+      targetFolderId: resolvedFolderId,
+      getOk,
+      totalRows,
+      spreadsheetName,
+      spreadsheetUrl,
+      getError,
+      postOk,
+      driveOk,
+      driveFolderName,
+      needsScriptUpdate,
+      driveAccessDenied,
+      message: driveAccessDenied
+        ? "Google Apps Script menolak akses DriveApp (Access denied: DriveApp). Ubah 'Jalankan sebagai' menjadi 'Saya (Me)' dan jalankan fungsi otorisasiDriveDanSheet() 1x."
+        : postMessage || getError || "Pengujian koneksi selesai.",
+    });
+  });
+
   // API: Google Sheets & Drive Proxy — Upload photo via Apps Script doPost(e)
   app.post("/api/sheets/upload-photo", requireAuth, async (req, res) => {
     const { webhookUrl: providedUrl, ...payload } = req.body || {};
@@ -728,8 +874,7 @@ async function startServer() {
 
     const db = readDb();
     const resolvedFolderId =
-      (typeof payload.targetFolderId === "string" && payload.targetFolderId.trim()) ||
-      (typeof db.settings?.targetDriveFolderId === "string" && db.settings.targetDriveFolderId.trim()) ||
+      extractDriveFolderIdParam(payload.targetFolderId || db.settings?.targetDriveFolderId) ||
       EMBEDDED_DRIVE_FOLDER_ID;
     const resolvedSpreadsheetId = extractSpreadsheetIdParam(payload.spreadsheetId || db.settings?.spreadsheetId);
 
@@ -769,6 +914,16 @@ async function startServer() {
       }
 
       if (json?.status !== "success") {
+        const rawErr = String(json?.message || "");
+        if (/access denied:\s*driveapp/i.test(rawErr)) {
+          res.status(502).json({
+            ...json,
+            errorCode: "DRIVE_APP_ACCESS_DENIED",
+            message:
+              "Exception: Access denied: DriveApp — Izin Google Drive di Apps Script belum aktif atau Deploy diset bukan 'Jalankan sebagai: Saya'. Buka menu Google Sheets & Drive > Kode Apps Script (v2.2) untuk panduan perbaikan 1 menit.",
+          });
+          return;
+        }
         res.status(502).json(json);
         return;
       }
