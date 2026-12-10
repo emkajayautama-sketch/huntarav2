@@ -420,9 +420,14 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
                   <div className="font-bold">Gagal Menyimpan Link Foto ke Google Drive / Sheet</div>
                   <p className="text-red-800 leading-relaxed">{uploadError}</p>
                   {/access denied:\s*driveapp/i.test(uploadError) && (
-                    <p className="text-[11px] text-red-700">
-                      Solusi cepat: klik <strong>Sign in with Google</strong> di kanan untuk mengunggah langsung lewat Google Drive &amp; Sheets API resmi.
-                    </p>
+                    <div className="text-[11px] text-red-700 space-y-1">
+                      <p>
+                        <strong>Penyebab:</strong> Skrip Web App Google belum diotorisasi untuk Google Drive atau pada saat Deploy opsi <em>&quot;Jalankan sebagai&quot;</em> belum disetel ke <strong>Saya (Me)</strong>.
+                      </p>
+                      <p>
+                        <strong>Solusi (di Google Sheets / Apps Script):</strong> Buka editor Apps Script &rarr; Jalankan fungsi <code>otorisasiDriveDanSheet</code> 1x &rarr; Deploy ulang dengan <strong>Jalankan sebagai: Saya (Me)</strong> &amp; <strong>Yang memiliki akses: Siapa saja</strong>.
+                      </p>
+                    </div>
                   )}
                 </div>
               </div>
