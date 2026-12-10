@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api, ApiHttpError, LoginResponse } from '../services/api';
 import { SecurityConfig, SecurityEventItem } from '../types/huntara';
+import { PWAInstallButton } from './PWAInstallButton';
 import slideImg1 from '../assets/images/huntara_slide_unit_selesai_1796134497884.jpg';
 import slideImg2 from '../assets/images/huntara_slide_struktur_rangka_1796134499021.jpg';
 import slideImg3 from '../assets/images/huntara_slide_lahan_awal_1796134496547.jpg';
@@ -547,6 +548,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 )}
               </button>
             </form>
+
+            <PWAInstallButton variant="banner" />
 
             {/* Security Safeguards Summary */}
             <div className="pt-4 border-t border-slate-100 space-y-2.5">

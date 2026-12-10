@@ -44,6 +44,7 @@ interface UnitsViewProps {
   initialFilterKecamatan?: string;
   initialFilterDesa?: string;
   maskSensitiveNik?: boolean;
+  fieldMode?: boolean;
   onOpenQuickPhoto: (unitId: string) => void;
   onOpenEditUnit: (unit: Unit | null) => void;
   onQuickSetProgress: (unitId: string, progres: number) => void;
@@ -88,6 +89,7 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
   initialFilterKecamatan = 'ALL',
   initialFilterDesa = 'ALL',
   maskSensitiveNik = false,
+  fieldMode = false,
   onOpenQuickPhoto,
   onOpenEditUnit,
   onQuickSetProgress,
@@ -401,7 +403,7 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className={`flex flex-wrap items-center gap-2 shrink-0 ${fieldMode ? 'hidden sm:flex' : ''}`}>
             <button
               type="button"
               onClick={() => {
@@ -541,61 +543,63 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
       </div>
 
       {/* Ringkasan Grafik Donat & Batang untuk Daftar Nama BNBA */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <DonutChart
-          title="Grafik Donat Progres BNBA"
-          subtitle="Klik warna untuk saring tahap"
-          icon={
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-600">
-              <PieChart className="h-4 w-4" aria-hidden="true" />
-            </span>
-          }
-          centerValue={`${bnbaSummary.avgProgres}%`}
-          centerLabel="Rata-rata"
-          size={128}
-          strokeWidth={18}
-          slices={[
-            {
-              id: '100',
-              label: 'Selesai 100%',
-              value: bnbaSummary.p100,
-              color: '#059669',
-              dotClass: 'bg-emerald-600',
-            },
-            {
-              id: '50',
-              label: 'Struktur 50%',
-              value: bnbaSummary.p50,
-              color: '#f59e0b',
-              dotClass: 'bg-amber-500',
-            },
-            {
-              id: '0',
-              label: 'Tahap Awal',
-              value: bnbaSummary.p0,
-              color: '#cbd5e1',
-              dotClass: 'bg-slate-300',
-            },
-          ]}
-          onSelectSlice={(id) => {
-            if (id === '0' || id === '50' || id === '100') {
-              setProgresFilter((prev) => (prev === id ? 'ALL' : id));
+      {!fieldMode && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <DonutChart
+            title="Grafik Donat Progres BNBA"
+            subtitle="Klik warna untuk saring tahap"
+            icon={
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-600">
+                <PieChart className="h-4 w-4" aria-hidden="true" />
+              </span>
             }
-          }}
-        />
+            centerValue={`${bnbaSummary.avgProgres}%`}
+            centerLabel="Rata-rata"
+            size={128}
+            strokeWidth={18}
+            slices={[
+              {
+                id: '100',
+                label: 'Selesai 100%',
+                value: bnbaSummary.p100,
+                color: '#059669',
+                dotClass: 'bg-emerald-600',
+              },
+              {
+                id: '50',
+                label: 'Struktur 50%',
+                value: bnbaSummary.p50,
+                color: '#f59e0b',
+                dotClass: 'bg-amber-500',
+              },
+              {
+                id: '0',
+                label: 'Tahap Awal',
+                value: bnbaSummary.p0,
+                color: '#cbd5e1',
+                dotClass: 'bg-slate-300',
+              },
+            ]}
+            onSelectSlice={(id) => {
+              if (id === '0' || id === '50' || id === '100') {
+                setProgresFilter((prev) => (prev === id ? 'ALL' : id));
+              }
+            }}
+          />
 
-        <StackedBarChart
-          title="Grafik Batang Sebaran Desa"
-          subtitle="Klik batang untuk saring desa"
-          icon={
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-600">
-              <BarChart3 className="h-4 w-4" aria-hidden="true" />
-            </span>
-          }
-          data={bnbaSummary.desaBars}
-          onSelectBar={(bar) => setDesa((prev) => (prev === bar.label ? 'ALL' : bar.label))}
-        />
-      </div>
+          <StackedBarChart
+            title="Grafik Batang Sebaran Desa"
+            subtitle="Klik batang untuk saring desa"
+            icon={
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-600">
+                <BarChart3 className="h-4 w-4" aria-hidden="true" />
+              </span>
+            }
+            data={bnbaSummary.desaBars}
+            onSelectBar={(bar) => setDesa((prev) => (prev === bar.label ? 'ALL' : bar.label))}
+          />
+        </div>
+      )}
 
       {/* Tabel Ultra-Simpel: Hanya Nama (dengan Icon Berbeda Warna) & Mini Grafik Donut/Batang Progres */}
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -646,7 +650,7 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
                           isExpanded ? 'bg-slate-50' : 'hover:bg-slate-50/75'
                         } ${u.batal ? 'opacity-60' : ''} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-orange-500`}
                       >
-                        <td className="px-5 py-3 align-middle">
+                        <td className="px-4 sm:px-5 py-3 align-middle">
                           <div className="flex items-center gap-3">
                             <span
                               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${palette.bg} ${palette.text}`}
@@ -656,12 +660,31 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
                             </span>
                             <div className="min-w-0">
                               <div className="truncate font-medium text-slate-900">{u.nama}</div>
+                              {fieldMode && (
+                                <div className="truncate text-[11px] text-slate-500">
+                                  #{u.noBnba} · Desa {u.desa} · {totalPhotos}/12 foto
+                                </div>
+                              )}
                             </div>
                           </div>
                         </td>
 
-                        <td className="px-5 py-3 align-middle">
-                          <div className="flex items-center justify-end gap-3">
+                        <td className="px-4 sm:px-5 py-3 align-middle">
+                          <div className="flex items-center justify-end gap-2 sm:gap-3">
+                            {fieldMode && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenQuickPhoto(u.id);
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 px-2.5 py-1.5 text-[11px] font-semibold text-white shrink-0 cursor-pointer ${FOCUS_RING}`}
+                              >
+                                <Camera className="h-3.5 w-3.5" />
+                                <span>Foto</span>
+                              </button>
+                            )}
+
                             {/* Mini Grafik Batang 3 Tahap (0%, 50%, 100%) */}
                             <div
                               className="hidden h-6 items-end gap-1 sm:flex"
@@ -691,7 +714,7 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
                             {/* Mini Grafik Donut Progres */}
                             <MiniProgressDonut percent={prog} size={28} />
 
-                            <span className="w-10 text-right font-mono text-xs font-semibold tabular-nums text-slate-800">
+                            <span className="w-9 text-right font-mono text-xs font-semibold tabular-nums text-slate-800">
                               {prog}%
                             </span>
 
