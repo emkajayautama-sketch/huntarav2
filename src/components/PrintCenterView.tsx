@@ -108,6 +108,8 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
     tglSpp: printConfig.overrideTglSpp || activeBatch?.tglSpp || getTodayIndonesian(),
     noSps: printConfig.overrideNoSps || activeBatch?.noSps || `01/${vendor?.kodeSurat || 'EMKA'}/SPS/XI/2026`,
     tglSps: printConfig.overrideTglSps || activeBatch?.tglSps || getTodayIndonesian(),
+    noPemeriksaan: printConfig.overrideNoPemeriksaan || activeBatch?.noPemeriksaan || activeBatch?.noSps || `01/${vendor?.kodeSurat || 'EMKA'}/PEMERIKSAAN/XI/2026`,
+    tglPemeriksaan: printConfig.overrideTglPemeriksaan || activeBatch?.tglPemeriksaan || activeBatch?.tglSps || getTodayIndonesian(),
     tglCover: printConfig.overrideTglCover || activeBatch?.tglCoverDokumentasi || getTodayIndonesian(),
   };
 
@@ -118,6 +120,21 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
 
   const desaNames = Array.from(new Set(desaBreakdown.map((item) => item.desa))).join(', ') || 'Marapokot';
   const kecNames = Array.from(new Set(targetUnits.map((u) => u.kecamatan).filter(Boolean))).join(', ') || 'Aesesa';
+
+  const kecamatanGroups = useMemo(() => {
+    const map: Record<string, { kecamatan: string; desas: string[]; units: Unit[] }> = {};
+    targetUnits.forEach((u) => {
+      const kec = (u.kecamatan || 'Aesesa').trim();
+      if (!map[kec]) {
+        map[kec] = { kecamatan: kec, desas: [], units: [] };
+      }
+      map[kec].units.push(u);
+      if (u.desa && !map[kec].desas.includes(u.desa)) {
+        map[kec].desas.push(u.desa);
+      }
+    });
+    return Object.values(map);
+  }, [targetUnits]);
   const kabName = vendor?.kabupaten || 'Kabupaten Nagekeo';
   const provName = vendor?.provinsi || 'Provinsi Nusa Tenggara Timur';
   const fullLokasi = `Desa ${desaNames}, Kec. ${kecNames}, ${kabName}, ${provName}`;
@@ -141,6 +158,8 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
       ? `${rawSatker} DI PROV. MALUKU`
       : rawSatker;
 
+  const showCover = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'COVER';
+  const showPapanNama = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'PAPAN_NAMA';
   const showInvoice = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'INVOICE';
   const showSpp = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'SPP';
   const showSps = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'SPS';
@@ -184,7 +203,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
 
         {/* Tengah: Teks Resmi Berurutan */}
         <div className="text-center flex-1 min-w-0 px-1">
-          <div className="text-[10.5pt] font-extrabold tracking-wide uppercase text-slate-900 leading-tight">
+          <div className="text-[9pt] font-extrabold tracking-tight uppercase text-slate-900 leading-tight whitespace-nowrap">
             BADAN NASIONAL PENANGGULANGAN BENCANA
           </div>
           <div className="text-[9.5pt] font-bold tracking-wide uppercase text-slate-800 leading-tight mt-0.5">
@@ -283,7 +302,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
           <div>
             <h2 className="text-lg font-bold text-slate-900">Pusat Dokumen Resmi &amp; Cetak PDF</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Format A4 siap cetak untuk Invoice/Kuitansi, SPP, SPS, Lampiran BNBA, dan Dokumentasi 12 Foto
+              Format A4 siap cetak untuk Cover Laporan, Papan Nama Pemilik Rumah, Invoice/Kuitansi, SPP, SPS, Lampiran BNBA, dan Dokumentasi 12 Foto
             </p>
           </div>
           <button
@@ -374,6 +393,8 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
               onChange={(e) => onUpdateConfig({ docType: e.target.value as PrintDocType })}
               className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
             >
+              <option value="COVER">Cover Laporan Dokumentasi (A4)</option>
+              <option value="PAPAN_NAMA">Papan Nama Pemilik Rumah (A4)</option>
               <option value="DOKUMENTASI">Laporan Progres &amp; 12 Foto</option>
               <option value="INVOICE">Invoice / Kuitansi Tagihan</option>
               <option value="SPP">Surat Permohonan Pembayaran (SPP)</option>
@@ -396,6 +417,57 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
               <option value="DIRECT">Langsung dari Nilai Bruto</option>
             </select>
           </div>
+        </div>
+
+        {/* Kustomisasi / Override Nomor & Tanggal Surat */}
+        <div className="pt-3 border-t border-slate-100">
+          <details className="group">
+            <summary className="text-xs font-semibold text-slate-700 cursor-pointer select-none hover:text-orange-600">
+              ▼ Atur Kustom Nomor &amp; Tanggal Surat (Permohonan Pemeriksaan, Invoice, SPP, SPS)
+            </summary>
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">No. Permohonan Pemeriksaan</label>
+                <input
+                  type="text"
+                  value={printConfig.overrideNoPemeriksaan ?? ''}
+                  onChange={(e) => onUpdateConfig({ overrideNoPemeriksaan: e.target.value })}
+                  placeholder={activeBatch?.noPemeriksaan || `01/.../PEMERIKSAAN/XI/2026`}
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Tgl Permohonan Pemeriksaan</label>
+                <input
+                  type="text"
+                  value={printConfig.overrideTglPemeriksaan ?? ''}
+                  onChange={(e) => onUpdateConfig({ overrideTglPemeriksaan: e.target.value })}
+                  placeholder={activeBatch?.tglPemeriksaan || getTodayIndonesian()}
+                  className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">No. Invoice / Kuitansi</label>
+                <input
+                  type="text"
+                  value={printConfig.overrideNoInvoice ?? ''}
+                  onChange={(e) => onUpdateConfig({ overrideNoInvoice: e.target.value })}
+                  placeholder={meta.noInvoice}
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">No. SPS (Selesai Pekerjaan)</label>
+                <input
+                  type="text"
+                  value={printConfig.overrideNoSps ?? ''}
+                  onChange={(e) => onUpdateConfig({ overrideNoSps: e.target.value })}
+                  placeholder={meta.noSps}
+                  className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded"
+                />
+              </div>
+            </div>
+          </details>
         </div>
 
         {printConfig.mode === 'CUSTOM_DESA' && (
@@ -454,6 +526,87 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
           </div>
         ) : (
           <>
+            {/* 0. COVER LAPORAN DOKUMENTASI PROGRES PEKERJAAN (A4) - Per Kecamatan */}
+            {showCover &&
+              kecamatanGroups.map((group) => {
+                const groupDesaNames = group.desas.join(', ') || desaNames;
+                return (
+                  <div
+                    key={`cover-${group.kecamatan}`}
+                    className="print-sheet p-8 flex flex-col justify-between items-center text-center min-h-[275mm] box-border select-none bg-white"
+                  >
+                    <div className="w-full h-full flex flex-col justify-between relative px-2 py-2">
+                      {/* Kop Surat Seragam */}
+                      {renderKopSurat()}
+
+                      {/* Banner Judul Utama */}
+                      <div className="w-full my-4">
+                        <div className="bg-[#1e4b8a] text-white py-3.5 px-6 rounded-xl shadow-md">
+                          <div className="text-[13pt] font-black tracking-widest uppercase leading-snug">
+                            BERKAS PENCAIRAN PEKERJAAN
+                          </div>
+                          <div className="text-[11pt] font-bold tracking-wider uppercase mt-0.5 text-orange-200">
+                            &amp; FOTO DOKUMENTASI PROGRES PEKERJAAN
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Gambar Rumah Huntara Asli dalam Frame Melingkar Elegan */}
+                      <div className="w-full flex flex-col items-center justify-center my-3">
+                        <div className="w-56 h-56 sm:w-64 sm:h-64 rounded-full border-[5px] border-[#1e4b8a] overflow-hidden shadow-xl bg-slate-50 flex items-center justify-center p-3 relative ring-4 ring-orange-100">
+                          <img
+                            src="/assets/aistudio/image_7ca1f735.png"
+                            alt="Desain Huntara Asli"
+                            className="w-full h-full object-cover rounded-full"
+                            referrerPolicy="no-referrer"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Kartu Informasi Terstruktur (Pekerjaan, Lokasi, Pelaksana) */}
+                      <div className="w-full space-y-3 my-3">
+                        {/* Badge Pekerjaan */}
+                        <div className="border-2 border-[#1e4b8a] rounded-xl p-3 bg-slate-50 text-left">
+                          <div className="text-[9.5pt] font-black text-[#1e4b8a] uppercase tracking-wider mb-0.5">
+                            PEKERJAAN :
+                          </div>
+                          <div className="text-[11pt] font-extrabold text-slate-900 uppercase leading-snug">
+                            {(settings.namaPaketDefault || 'PEKERJAAN PEMBANGUNAN HUNIAN TYPE SINGLE IN-SITU').toUpperCase()}
+                          </div>
+                        </div>
+
+                        {/* Badge Lokasi */}
+                        <div className="border-2 border-[#1e4b8a] rounded-xl p-3 bg-slate-50 text-left">
+                          <div className="text-[9.5pt] font-black text-[#1e4b8a] uppercase tracking-wider mb-0.5">
+                            LOKASI PEKERJAAN :
+                          </div>
+                          <div className="text-[10pt] font-bold text-slate-900 uppercase leading-snug">
+                            DESA {groupDesaNames.toUpperCase()} KEC. {group.kecamatan.toUpperCase()}, {(vendor?.kabupaten || 'KABUPATEN NAGEKEO').toUpperCase()}, {(vendor?.provinsi || 'PROVINSI NUSA TENGGARA TIMUR').toUpperCase()}
+                          </div>
+                        </div>
+
+                        {/* Badge Pelaksana */}
+                        <div className="border-2 border-[#1e4b8a] rounded-xl p-3 bg-slate-50 text-left">
+                          <div className="text-[9.5pt] font-black text-[#1e4b8a] uppercase tracking-wider mb-0.5">
+                            PELAKSANA :
+                          </div>
+                          <div className="text-[12pt] font-black text-slate-900 uppercase tracking-wide">
+                            {(vendor?.nama || 'CV. EM KA UTAMA').toUpperCase()}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Footer Dokumen */}
+                      <div className="w-full pt-3 border-t border-slate-200 text-center">
+                        <div className="text-[9pt] font-bold text-slate-600 tracking-widest uppercase">
+                          DOKUMEN PENCAIRAN &middot; LAPORAN PROGRES FISIK 100% &middot; TAHUN ANGGARAN 2026
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
             {/* 1. INVOICE / KUITANSI */}
             {showInvoice && (
               <div className="print-sheet print-kuitansi font-extralight">
@@ -772,7 +925,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                       <tr>
                         <td className="w-24">Nomor</td>
                         <td className="w-4">:</td>
-                        <td className="font-mono font-bold">{meta.noSps}</td>
+                        <td className="font-mono font-bold">{meta.noPemeriksaan}</td>
                       </tr>
                       <tr>
                         <td>Lampiran</td>
@@ -787,7 +940,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                     </tbody>
                   </table>
                   <div>
-                    {vendor?.kotaTtd}, {meta.tglSps}
+                    {vendor?.kotaTtd}, {meta.tglPemeriksaan}
                   </div>
                 </div>
                 <div className="mb-5 text-[10pt]">
@@ -1093,6 +1246,106 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                       <div>Yang Menyatakan,</div>
                       <div className="h-20" />
                       <div className="font-bold">( {u.nama} )</div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+
+            {/* 7. PAPAN NAMA PEMILIK RUMAH (A4) */}
+            {showPapanNama &&
+              targetUnits.map((u) => (
+                <div
+                  key={`papan-${u.id}`}
+                  className="print-sheet p-6 flex flex-col justify-center"
+                >
+                  <div className="w-full h-full min-h-[258mm] border-[6px] border-[#1e4b8a] rounded-[32px] p-8 flex flex-col justify-between select-none">
+                    {/* Bagian Atas: Logo & Teks Resmi BNPB */}
+                    <div className="text-center pt-2">
+                      <div className="w-28 h-28 mx-auto flex items-center justify-center">
+                        <img
+                          src="/assets/logo-bnpb.png"
+                          alt="Logo BNPB"
+                          className="max-h-28 max-w-28 object-contain"
+                          onError={(e) => {
+                            const target = e.currentTarget;
+                            if (!target.dataset.fallback) {
+                              target.dataset.fallback = '1';
+                              target.src = '/assets/logo-bnpb.png';
+                            }
+                          }}
+                        />
+                      </div>
+                      <div className="text-4xl sm:text-5xl font-black text-[#1e4b8a] tracking-[0.25em] mt-3">
+                        B N P B
+                      </div>
+                      <div className="text-xl sm:text-2xl font-black text-slate-900 tracking-wide uppercase mt-4">
+                        SUMBER BANTUAN
+                      </div>
+                      <div className="text-xl sm:text-2xl font-black text-slate-900 tracking-wide uppercase mt-1">
+                        DANA SIAP PAKAI BNPB
+                      </div>
+                    </div>
+
+                    {/* Bagian Tengah: Tabel Identitas Penerima Manfaat */}
+                    <div className="w-full max-w-xl mx-auto my-6 px-4">
+                      <table className="w-full text-lg sm:text-xl border-collapse">
+                        <tbody>
+                          <tr className="border-b border-transparent">
+                            <td className="py-2.5 font-bold text-slate-800 w-48 sm:w-56 align-top whitespace-nowrap">
+                              Nama Pemilik
+                            </td>
+                            <td className="py-2.5 font-bold text-slate-900 w-6 text-center align-top">
+                              :
+                            </td>
+                            <td className="py-2.5 font-black text-slate-900 uppercase align-top">
+                              {u.nama}
+                            </td>
+                          </tr>
+                          <tr className="border-b border-transparent">
+                            <td className="py-2.5 font-bold text-slate-800 w-48 sm:w-56 align-top whitespace-nowrap">
+                              Desa / Kelurahan
+                            </td>
+                            <td className="py-2.5 font-bold text-slate-900 w-6 text-center align-top">
+                              :
+                            </td>
+                            <td className="py-2.5 font-black text-slate-900 uppercase align-top">
+                              {u.desa}
+                            </td>
+                          </tr>
+                          <tr className="border-b border-transparent">
+                            <td className="py-2.5 font-bold text-slate-800 w-48 sm:w-56 align-top whitespace-nowrap">
+                              Kecamatan
+                            </td>
+                            <td className="py-2.5 font-bold text-slate-900 w-6 text-center align-top">
+                              :
+                            </td>
+                            <td className="py-2.5 font-black text-slate-900 uppercase align-top">
+                              {(u.kecamatan || kecNames).toUpperCase()}
+                            </td>
+                          </tr>
+                          <tr className="border-b border-transparent">
+                            <td className="py-2.5 font-bold text-slate-800 w-48 sm:w-56 align-top whitespace-nowrap">
+                              Kabupaten
+                            </td>
+                            <td className="py-2.5 font-bold text-slate-900 w-6 text-center align-top">
+                              :
+                            </td>
+                            <td className="py-2.5 font-black text-slate-900 uppercase align-top">
+                              {(u.kabupaten || vendor?.kabupaten || 'NAGEKEO')
+                                .replace(/^kabupaten\s+/i, '')
+                                .toUpperCase()}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Bagian Bawah: Garis Pembatas & Pelaksana Perusahaan */}
+                    <div className="w-full pb-3">
+                      <div className="border-t-2 border-[#1e4b8a] w-full mb-6" />
+                      <div className="text-2xl sm:text-3xl font-black text-slate-900 tracking-wider text-center uppercase">
+                        {vendor?.nama || 'CV. EM KA UTAMA'}
+                      </div>
                     </div>
                   </div>
                 </div>

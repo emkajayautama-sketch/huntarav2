@@ -177,6 +177,8 @@ export default function App() {
     overrideTglSpp: '',
     overrideNoSps: '',
     overrideTglSps: '',
+    overrideNoPemeriksaan: '',
+    overrideTglPemeriksaan: '',
     overrideTglCover: '',
   });
 
@@ -1195,6 +1197,15 @@ export default function App() {
     await persistState({ ...db, batches: nextBatches, units: nextUnits }, `Status batch diperbarui ke ${status}.`);
   };
 
+  const handleUpdateBatch = async (updated: Batch) => {
+    if (!db) return;
+    const nextBatches = db.batches.map((b) => (b.id === updated.id ? updated : b));
+    await persistState(
+      { ...db, batches: nextBatches },
+      `Nomor dan tanggal surat untuk ${updated.namaBatch} berhasil diperbarui.`
+    );
+  };
+
   const handleDeleteBatch = async (batchId: string) => {
     if (!db) return;
     const target = db.batches.find((b) => b.id === batchId);
@@ -1664,6 +1675,7 @@ export default function App() {
               settings={db.settings}
               onCreateBatch={handleCreateBatch}
               onUpdateBatchStatus={handleUpdateBatchStatus}
+              onUpdateBatch={handleUpdateBatch}
               onDeleteBatch={handleDeleteBatch}
               onOpenPrintForBatch={(batchId) => {
                 setPrintConfig((p) => ({

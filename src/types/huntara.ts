@@ -149,6 +149,8 @@ export interface Batch {
   tglSpp: string;
   noSps: string;
   tglSps: string;
+  noPemeriksaan?: string;
+  tglPemeriksaan?: string;
   tglCoverDokumentasi: string;
   catatan?: string;
   status: 'DIAJUKAN' | 'VERIFIKASI' | 'CAIR';
@@ -321,6 +323,8 @@ export interface AiSecurityAnalysisResult {
 
 export type PrintDocType =
   | 'FULL_PACKAGE'
+  | 'COVER'
+  | 'PAPAN_NAMA'
   | 'INVOICE'
   | 'SPP'
   | 'SPS'
@@ -346,5 +350,7 @@ export interface PrintConfig {
   overrideTglSpp: string;
   overrideNoSps: string;
   overrideTglSps: string;
+  overrideNoPemeriksaan?: string;
+  overrideTglPemeriksaan?: string;
   overrideTglCover: string;
 }

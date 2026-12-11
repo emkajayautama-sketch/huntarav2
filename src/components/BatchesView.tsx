@@ -6,6 +6,7 @@ import {
   Calculator,
   CheckCircle2,
   CheckSquare,
+  Edit3,
   FileText,
   Layers,
   Plus,
@@ -31,6 +32,7 @@ interface BatchesViewProps {
   settings: AppSettings;
   onCreateBatch: (batch: Batch) => Promise<void>;
   onUpdateBatchStatus: (batchId: string, status: Batch['status']) => Promise<void>;
+  onUpdateBatch?: (batch: Batch) => Promise<void>;
   onDeleteBatch: (batchId: string) => Promise<void>;
   onOpenPrintForBatch: (batchId: string) => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -49,6 +51,7 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
   settings,
   onCreateBatch,
   onUpdateBatchStatus,
+  onUpdateBatch,
   onDeleteBatch,
   onOpenPrintForBatch,
   onNotify,
@@ -65,8 +68,54 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
   const [tglSpp, setTglSpp] = useState(getTodayIndonesian());
   const [noSps, setNoSps] = useState(`0${batches.length + 1}/${defaultVendor?.kodeSurat || 'EMKA'}/SPS/XI/2026`);
   const [tglSps, setTglSps] = useState(getTodayIndonesian());
+  const [noPemeriksaan, setNoPemeriksaan] = useState(
+    `0${batches.length + 1}/${defaultVendor?.kodeSurat || 'EMKA'}/PEMERIKSAAN/XI/2026`
+  );
+  const [tglPemeriksaan, setTglPemeriksaan] = useState(getTodayIndonesian());
   const [tglCover, setTglCover] = useState(getTodayIndonesian());
   const [catatan, setCatatan] = useState('');
+
+  const [editingBatch, setEditingBatch] = useState<Batch | null>(null);
+  const [editFields, setEditFields] = useState({
+    noInvoice: '',
+    tglInvoice: '',
+    noSpp: '',
+    tglSpp: '',
+    noSps: '',
+    tglSps: '',
+    noPemeriksaan: '',
+    tglPemeriksaan: '',
+    tglCoverDokumentasi: '',
+    catatan: '',
+  });
+
+  const handleOpenEditBatch = (b: Batch) => {
+    setEditingBatch(b);
+    setEditFields({
+      noInvoice: b.noInvoice || '',
+      tglInvoice: b.tglInvoice || '',
+      noSpp: b.noSpp || '',
+      tglSpp: b.tglSpp || '',
+      noSps: b.noSps || '',
+      tglSps: b.tglSps || '',
+      noPemeriksaan: b.noPemeriksaan || b.noSps || `01/${defaultVendor?.kodeSurat || 'EMKA'}/PEMERIKSAAN/XI/2026`,
+      tglPemeriksaan: b.tglPemeriksaan || b.tglSps || getTodayIndonesian(),
+      tglCoverDokumentasi: b.tglCoverDokumentasi || '',
+      catatan: b.catatan || '',
+    });
+  };
+
+  const handleSaveEditBatch = async () => {
+    if (!editingBatch) return;
+    if (onUpdateBatch) {
+      await onUpdateBatch({
+        ...editingBatch,
+        ...editFields,
+      });
+      onNotify('Nomor dan tanggal surat batch berhasil diperbarui!', 'success');
+    }
+    setEditingBatch(null);
+  };
 
   const [filterDesa, setFilterDesa] = useState('ALL');
   const [only100, setOnly100] = useState(true);
@@ -166,6 +215,8 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
       tglSpp,
       noSps,
       tglSps,
+      noPemeriksaan,
+      tglPemeriksaan,
       tglCoverDokumentasi: tglCover,
       catatan,
       status: 'DIAJUKAN',
@@ -668,6 +719,38 @@ export const BatchesView: React.FC<BatchesViewProps> = ({
                     />
                   </div>
                   <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">Tanggal SPS</label>
+                    <input
+                      type="text"
+                      value={tglSps}
+                      onChange={(e) => setTglSps(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      Nomor Permohonan Pemeriksaan
+                    </label>
+                    <input
+                      type="text"
+                      value={noPemeriksaan}
+                      onChange={(e) => setNoPemeriksaan(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm"
+                      placeholder="Contoh: 01/EMKA/PEMERIKSAAN/XI/2026"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      Tanggal Permohonan Pemeriksaan
+                    </label>
+                    <input
+                      type="text"
+                      value={tglPemeriksaan}
+                      onChange={(e) => setTglPemeriksaan(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
                     <label className="mb-1 block text-xs font-semibold text-slate-700">
                       Tanggal Cover Dokumentasi
                     </label>

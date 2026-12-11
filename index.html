@@ -20,6 +20,27 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cascadia+Code:wght@200..700&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <script>
+      // Filter out harmless Vite HMR WebSocket notice in cloud container environment
+      window.addEventListener('error', function(e) {
+        if (e && e.message && e.message.includes('WebSocket closed without opened')) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }
+      });
+      (function() {
+        var _origError = console.error;
+        console.error = function() {
+          for (var i = 0; i < arguments.length; i++) {
+            var arg = arguments[i];
+            if (arg && (String(arg).indexOf('WebSocket closed without opened') !== -1 || (arg.message && String(arg.message).indexOf('WebSocket closed without opened') !== -1))) {
+              return;
+            }
+          }
+          _origError.apply(console, arguments);
+        };
+      })();
+    </script>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-orange-100 selection:text-orange-900">
