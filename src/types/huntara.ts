@@ -21,18 +21,14 @@ export interface DocSlotMeta {
 }
 
 export const DOC_SLOTS: DocSlotMeta[] = [
-  { key: 'foto0', stage: '0%', angle: 'Tampak Depan', label: '0% Depan', sheetHeader: 'FOTO_0_DEPAN' },
-  { key: 'foto0_samping', stage: '0%', angle: 'Tampak Samping', label: '0% Samping', sheetHeader: 'FOTO_0_SAMPING' },
-  { key: 'foto0_dalam', stage: '0%', angle: 'Bagian Dalam', label: '0% Dalam', sheetHeader: 'FOTO_0_DALAM' },
-  { key: 'foto0_mck', stage: '0%', angle: 'MCK / Sanitasi', label: '0% MCK', sheetHeader: 'FOTO_0_MCK' },
-  { key: 'foto50', stage: '50%', angle: 'Tampak Depan', label: '50% Depan', sheetHeader: 'FOTO_50_DEPAN' },
-  { key: 'foto50_samping', stage: '50%', angle: 'Tampak Samping', label: '50% Samping', sheetHeader: 'FOTO_50_SAMPING' },
-  { key: 'foto50_dalam', stage: '50%', angle: 'Bagian Dalam', label: '50% Dalam', sheetHeader: 'FOTO_50_DALAM' },
-  { key: 'foto50_mck', stage: '50%', angle: 'MCK / Sanitasi', label: '50% MCK', sheetHeader: 'FOTO_50_MCK' },
-  { key: 'foto100_1', stage: '100%', angle: 'Tampak Depan', label: '100% Depan', sheetHeader: 'FOTO_100_DEPAN' },
-  { key: 'foto100_samping', stage: '100%', angle: 'Tampak Samping', label: '100% Samping', sheetHeader: 'FOTO_100_SAMPING' },
-  { key: 'foto100_2', stage: '100%', angle: 'Bagian Dalam', label: '100% Dalam', sheetHeader: 'FOTO_100_DALAM' },
-  { key: 'foto100_3', stage: '100%', angle: 'MCK / Sanitasi', label: '100% MCK', sheetHeader: 'FOTO_100_MCK' },
+  { key: 'foto0', stage: '0%', angle: 'Foto 1', label: '0% Foto 1', sheetHeader: 'FOTO_0_DEPAN' },
+  { key: 'foto0_samping', stage: '0%', angle: 'Foto 2', label: '0% Foto 2', sheetHeader: 'FOTO_0_SAMPING' },
+  { key: 'foto50', stage: '50%', angle: 'Foto 1', label: '50% Foto 1', sheetHeader: 'FOTO_50_DEPAN' },
+  { key: 'foto50_samping', stage: '50%', angle: 'Foto 2', label: '50% Foto 2', sheetHeader: 'FOTO_50_SAMPING' },
+  { key: 'foto100_1', stage: '100%', angle: 'Tampak Depan', label: '100% Tampak Depan', sheetHeader: 'FOTO_100_DEPAN' },
+  { key: 'foto100_samping', stage: '100%', angle: 'Tampak Belakang', label: '100% Tampak Belakang', sheetHeader: 'FOTO_100_SAMPING' },
+  { key: 'foto100_3', stage: '100%', angle: 'Sanitasi', label: '100% Sanitasi', sheetHeader: 'FOTO_100_MCK' },
+  { key: 'foto100_2', stage: '100%', angle: 'Listrik', label: '100% Listrik', sheetHeader: 'FOTO_100_DALAM' },
 ];
 
 export interface RabItem {

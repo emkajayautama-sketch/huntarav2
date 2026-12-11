@@ -138,6 +138,10 @@
   min-height: 210mm;
 }
 
+.print-sheet-foto {
+  padding: 10mm 9mm;
+}
+
 .print-kuitansi,
 .print-kuitansi * {
   font-family: 'Cascadia Code', ui-monospace, SFMono-Regular, monospace !important;
@@ -181,6 +185,10 @@
     break-after: page;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  .print-sheet.print-sheet-foto {
+    padding: 6mm 6mm !important;
   }
 
   .print-sheet * {

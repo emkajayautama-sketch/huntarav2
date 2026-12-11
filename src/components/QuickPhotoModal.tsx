@@ -77,6 +77,14 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
 
   const stageSlots = DOC_SLOTS.filter((s) => s.stage === activeStage);
 
+  const getSlotDisplayName = (slot: (typeof DOC_SLOTS)[number], idx: number) => {
+    if (slot.stage === '100%') return slot.angle;
+    if (slot.stage === '0%') {
+      return `Foto Kondisi Lahan 0% (${idx + 1})`;
+    }
+    return `Foto Progres 50% (${idx + 1})`;
+  };
+
   const countStagePhotos = (stage: '0%' | '50%' | '100%') =>
     DOC_SLOTS.filter((s) => s.stage === stage && Boolean(unit[s.key])).length;
 
@@ -103,6 +111,10 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
       });
 
       const slotMeta = DOC_SLOTS.find((s) => s.key === slotKey);
+      const slotIdx = DOC_SLOTS.filter((s) => s.stage === slotMeta?.stage).findIndex((s) => s.key === slotKey);
+      const slotDisplayLabel = slotMeta
+        ? getSlotDisplayName(slotMeta, Math.max(0, slotIdx))
+        : slotKey;
       const finalDataUrl = useWatermark
         ? await applyBnpbWatermark(
             rawUrl,
@@ -125,12 +137,12 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
 
       setBrokenSlots((prev) => ({ ...prev, [slotKey]: false }));
       setUploadError(null);
-      await onUpdateUnit(updated, `Foto ${slotMeta?.label || slotKey} disimpan`);
-      onNotify(`Foto ${slotMeta?.label || slotKey} disimpan. Mengunggah ke Google Drive & Sheet...`, 'info');
+      await onUpdateUnit(updated, `${slotDisplayLabel} disimpan`);
+      onNotify(`${slotDisplayLabel} disimpan. Mengunggah ke Google Drive & Sheet...`, 'info');
 
       const uploadRes = await onUploadSlotToGoogleSheet(updated, slotKey, finalDataUrl);
       if (uploadRes.cancelled) {
-        onNotify(`Foto ${slotMeta?.label || slotKey} tersimpan lokal. Klik "Kirim ke Drive & Sheet" kapan saja untuk mengunggah.`, 'info');
+        onNotify(`${slotDisplayLabel} tersimpan lokal. Klik "Kirim ke Drive & Sheet" kapan saja untuk mengunggah.`, 'info');
       } else if (!uploadRes.ok || !uploadRes.sheetVerified) {
         setUploadError(
           uploadRes.errorMessage ||
@@ -154,7 +166,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
     const keys = stageSlots.map((s) => s.key);
     const sourceUrl = keys.map((k) => unit[k]).find((v) => Boolean(v));
     if (!sourceUrl) {
-      onNotify(`Belum ada foto di tahap ${activeStage} untuk disalin ke sudut lainnya.`, 'error');
+      onNotify(`Belum ada foto di tahap ${activeStage} untuk disalin ke slot lainnya.`, 'error');
       return;
     }
     const updated: Unit = { ...unit };
@@ -164,8 +176,8 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
     if (activeStage === '100%') updated.progres = 100;
     else if (activeStage === '50%' && Number(updated.progres) < 50) updated.progres = 50;
 
-    await onUpdateUnit(updated, `Melengkapi semua sudut foto ${activeStage}`);
-    onNotify(`Semua 4 sudut tahap ${activeStage} berhasil dilengkapi!`, 'success');
+    await onUpdateUnit(updated, `Melengkapi semua foto ${activeStage}`);
+    onNotify(`Semua foto tahap ${activeStage} berhasil dilengkapi!`, 'success');
   };
 
   const handleSyncAllLocalPhotos = async () => {
@@ -303,6 +315,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
           <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
             {(['0%', '50%', '100%'] as const).map((st) => {
               const count = countStagePhotos(st);
+              const maxCount = st === '100%' ? 4 : 2;
               const active = activeStage === st;
               return (
                 <button
@@ -316,10 +329,14 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
                   <span>Tahap {st}</span>
                   <span
                     className={`font-mono text-[11px] tabular-nums ${
-                      count === 4 ? 'text-emerald-600' : active ? 'text-slate-500' : 'text-slate-400'
+                      count === maxCount
+                        ? 'text-emerald-600'
+                        : active
+                          ? 'text-slate-500'
+                          : 'text-slate-400'
                     }`}
                   >
-                    {count}/4
+                    {count}/{maxCount}
                   </span>
                 </button>
               );
@@ -455,11 +472,18 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
             </div>
           )}
 
+          {activeStage !== '100%' && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
+              Untuk tahap <strong>{activeStage}</strong> cukup unggah <strong>2 foto</strong> kondisi lapangan secara umum. Khusus <strong>Tahap 100%</strong> terdiri dari <strong>4 foto</strong>: <em>Tampak Depan, Tampak Belakang, Sanitasi, dan Listrik</em>.
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-            {stageSlots.map((slot) => {
+            {stageSlots.map((slot, slotIdx) => {
               const currentUrl = unit[slot.key];
               const isUploading = uploadingSlot === slot.key;
               const isBroken = Boolean(brokenSlots[slot.key]);
+              const displayName = getSlotDisplayName(slot, slotIdx);
 
               return (
                 <div
@@ -472,17 +496,17 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
                       <>
                         <img
                           src={currentUrl}
-                          alt={`${slot.label} ${unit.nama}`}
+                          alt={`${displayName} ${unit.nama}`}
                           referrerPolicy="no-referrer"
                           onError={() => setBrokenSlots((prev) => ({ ...prev, [slot.key]: true }))}
-                          onClick={() => setPreviewSlot({ label: `${slot.angle} (${activeStage})`, url: currentUrl })}
+                          onClick={() => setPreviewSlot({ label: `${displayName} (${activeStage})`, url: currentUrl })}
                           className="h-full w-full cursor-zoom-in object-cover"
                         />
                         <button
                           type="button"
-                          onClick={() => setPreviewSlot({ label: `${slot.angle} (${activeStage})`, url: currentUrl })}
+                          onClick={() => setPreviewSlot({ label: `${displayName} (${activeStage})`, url: currentUrl })}
                           title="Perbesar foto"
-                          aria-label={`Perbesar foto ${slot.angle}`}
+                          aria-label={`Perbesar foto ${displayName}`}
                           className={`absolute right-2.5 top-2.5 flex h-8 w-8 cursor-pointer items-center justify-center rounded-md bg-slate-900/65 text-white opacity-90 transition-opacity hover:bg-slate-900 group-hover:opacity-100 ${FOCUS_RING}`}
                         >
                           <Maximize2 className="h-3.5 w-3.5" />
@@ -492,7 +516,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
                       <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center">
                         <ImageIcon className="h-7 w-7 text-slate-300" aria-hidden="true" />
                         <div className="text-xs text-slate-500">
-                          {isBroken ? 'Foto tidak dapat dimuat' : `Belum ada foto ${slot.angle.toLowerCase()}`}
+                          {isBroken ? 'Foto tidak dapat dimuat' : `Belum ada ${displayName.toLowerCase()}`}
                         </div>
                         <div className="flex items-center gap-2">
                           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap">
@@ -537,7 +561,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
                   {/* Clean Compact Bar Below Photo */}
                   <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-3.5 py-2.5">
                     <div className="min-w-0 flex items-center gap-2">
-                      <div className="truncate text-xs font-semibold text-slate-900">{slot.angle}</div>
+                      <div className="truncate text-xs font-semibold text-slate-900">{displayName}</div>
                       {currentUrl && (
                         typeof currentUrl === 'string' && /^https?:\/\//i.test(currentUrl) ? (
                           <a
@@ -597,7 +621,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
                           type="button"
                           onClick={() => handleDeleteSlot(slot.key)}
                           title="Hapus foto slot ini"
-                          aria-label={`Hapus foto ${slot.angle}`}
+                          aria-label={`Hapus foto ${displayName}`}
                           className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 ${FOCUS_RING}`}
                         >
                           <Trash2 className="h-4 w-4" />
@@ -614,14 +638,16 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({
         {/* Footer Ringkas */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleReplicateStage}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap ${FOCUS_RING}`}
-            >
-              <Copy className="h-3.5 w-3.5" />
-              <span>Lengkapi Sudut Kosong</span>
-            </button>
+            {activeStage === '100%' && (
+              <button
+                type="button"
+                onClick={handleReplicateStage}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap ${FOCUS_RING}`}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Lengkapi Foto Kosong</span>
+              </button>
+            )}
 
             <button
               type="button"

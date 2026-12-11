@@ -1421,66 +1421,151 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                     {renderTtdBlock('right')}
                   </div>
 
-                  {/* Page 2: Dokumentasi Foto 0%, 50%, 100% (Depan, Samping, Dalam, MCK) */}
-                  <div className="print-sheet">
-                    <div className="text-sm font-bold uppercase border-b border-slate-800 pb-2 mb-3 flex justify-between">
+                  {/* Page 2: Dokumentasi Foto 0% (2 Foto), 50% (2 Foto), dan 100% (4 Foto) */}
+                  <div className="print-sheet print-sheet-foto">
+                    <div className="text-sm font-bold uppercase border-b-2 border-slate-900 pb-1.5 mb-2.5 flex justify-between items-center">
                       <span>DOKUMENTASI FOTO PROGRES — #{u.noBnba} {u.nama}</span>
                       <span className="font-mono text-xs">Desa {u.desa}, Kec. {u.kecamatan}</span>
                     </div>
 
-                    <table className="w-full border-collapse border border-slate-700 text-[8.5pt]">
-                      <thead>
-                        <tr className="bg-slate-100">
-                          <th className="border border-slate-700 py-1.5 px-2 w-24">Sudut</th>
-                          <th className="border border-slate-700 py-1.5 px-2">Progres 0%</th>
-                          <th className="border border-slate-700 py-1.5 px-2">Progres 50%</th>
-                          <th className="border border-slate-700 py-1.5 px-2">Progres 100%</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {[
-                          { label: 'Tampak Depan', k0: u.foto0, k50: u.foto50, k100: u.foto100_1 },
-                          {
-                            label: 'Tampak Samping',
-                            k0: u.foto0_samping || u.foto0,
-                            k50: u.foto50_samping || u.foto50,
-                            k100: u.foto100_samping || u.foto100_1,
-                          },
-                          {
-                            label: 'Bagian Dalam',
-                            k0: u.foto0_dalam || u.foto0,
-                            k50: u.foto50_dalam || u.foto50,
-                            k100: u.foto100_2,
-                          },
-                          {
-                            label: 'MCK / Sanitasi',
-                            k0: u.foto0_mck || u.foto0,
-                            k50: u.foto50_mck || u.foto50,
-                            k100: u.foto100_3,
-                          },
-                        ].map((row) => (
-                          <tr key={row.label}>
-                            <td className="border border-slate-700 p-2 font-semibold bg-slate-50">{row.label}</td>
-                            {[row.k0, row.k50, row.k100].map((src, idx) => (
-                              <td key={idx} className="border border-slate-700 p-1.5 text-center align-middle">
-                                {src ? (
-                                  <img
-                                    src={src}
-                                    alt={`${row.label} ${u.nama}`}
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-36 object-cover rounded"
-                                  />
-                                ) : (
-                                  <div className="h-36 flex items-center justify-center bg-slate-50 text-slate-400 text-[8pt]">
-                                    Belum ada foto
-                                  </div>
-                                )}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    {(() => {
+                      const photos0Raw = Array.from(
+                        new Set([u.foto0, u.foto0_samping, u.foto0_dalam, u.foto0_mck].filter(Boolean) as string[])
+                      );
+                      const slots0 = [
+                        { label: 'Foto 1', src: photos0Raw[0] || '' },
+                        { label: 'Foto 2', src: photos0Raw[1] || '' },
+                      ];
+
+                      const photos50Raw = Array.from(
+                        new Set([u.foto50, u.foto50_samping, u.foto50_dalam, u.foto50_mck].filter(Boolean) as string[])
+                      );
+                      const slots50 = [
+                        { label: 'Foto 1', src: photos50Raw[0] || '' },
+                        { label: 'Foto 2', src: photos50Raw[1] || '' },
+                      ];
+
+                      const slots100 = [
+                        { label: 'Tampak Depan', src: u.foto100_1 },
+                        { label: 'Tampak Belakang', src: u.foto100_samping },
+                        { label: 'Sanitasi', src: u.foto100_3 },
+                        { label: 'Listrik', src: u.foto100_2 },
+                      ];
+
+                      return (
+                        <div className="space-y-2.5 w-full">
+                          {/* Bagian 1: Progres 0% (2 Foto) */}
+                          <div className="border border-slate-800 rounded overflow-hidden w-full">
+                            <div className="bg-slate-100 border-b border-slate-800 px-3 py-1 text-[8.5pt] font-bold uppercase text-center">
+                              Progres 0% — Kondisi Lahan Awal (2 Foto)
+                            </div>
+                            <table className="w-full table-fixed border-collapse text-[8pt]">
+                              <tbody>
+                                <tr>
+                                  {slots0.map((cell, cIdx) => (
+                                    <td
+                                      key={cell.label}
+                                      className={`w-1/2 p-1 align-top ${cIdx === 0 ? 'border-r border-slate-700' : ''}`}
+                                    >
+                                      {cell.src ? (
+                                        <img
+                                          src={cell.src}
+                                          alt={`0% ${cell.label} ${u.nama}`}
+                                          referrerPolicy="no-referrer"
+                                          className="w-full h-[47mm] object-cover rounded-xs"
+                                        />
+                                      ) : (
+                                        <div className="h-[47mm] flex items-center justify-center bg-slate-50 text-slate-400 text-[8pt] rounded-xs">
+                                          Belum ada foto 0% ({cell.label.toLowerCase()})
+                                        </div>
+                                      )}
+                                    </td>
+                                  ))}
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {/* Bagian 2: Progres 50% (2 Foto) */}
+                          <div className="border border-slate-800 rounded overflow-hidden w-full">
+                            <div className="bg-slate-100 border-b border-slate-800 px-3 py-1 text-[8.5pt] font-bold uppercase text-center">
+                              Progres 50% — Pekerjaan Struktur / Rangka (2 Foto)
+                            </div>
+                            <table className="w-full table-fixed border-collapse text-[8pt]">
+                              <tbody>
+                                <tr>
+                                  {slots50.map((cell, cIdx) => (
+                                    <td
+                                      key={cell.label}
+                                      className={`w-1/2 p-1 align-top ${cIdx === 0 ? 'border-r border-slate-700' : ''}`}
+                                    >
+                                      {cell.src ? (
+                                        <img
+                                          src={cell.src}
+                                          alt={`50% ${cell.label} ${u.nama}`}
+                                          referrerPolicy="no-referrer"
+                                          className="w-full h-[47mm] object-cover rounded-xs"
+                                        />
+                                      ) : (
+                                        <div className="h-[47mm] flex items-center justify-center bg-slate-50 text-slate-400 text-[8pt] rounded-xs">
+                                          Belum ada foto 50% ({cell.label.toLowerCase()})
+                                        </div>
+                                      )}
+                                    </td>
+                                  ))}
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {/* Bagian 3: Progres 100% (4 Foto: Tampak Depan, Tampak Belakang, Sanitasi, Listrik) */}
+                          <div className="border border-slate-800 rounded overflow-hidden w-full">
+                            <div className="bg-slate-100 border-b border-slate-800 px-3 py-1 text-[8.5pt] font-bold uppercase text-center">
+                              Progres 100% — Bangunan Selesai (4 Foto)
+                            </div>
+                            <table className="w-full table-fixed border-collapse text-[8.5pt]">
+                              <tbody>
+                                {[
+                                  [slots100[0], slots100[1]],
+                                  [slots100[2], slots100[3]],
+                                ].map((pair, rIdx) => (
+                                  <tr key={rIdx} className={rIdx === 0 ? 'border-b border-slate-700' : ''}>
+                                    {pair.map((cell, cIdx) => (
+                                      <td
+                                        key={cell.label}
+                                        className={`w-1/2 p-1 align-top ${cIdx === 0 ? 'border-r border-slate-700' : ''}`}
+                                      >
+                                        <div className="text-[8pt] font-bold text-slate-800 uppercase mb-1 text-center bg-slate-50 py-0.5 border border-slate-200 rounded-xs">
+                                          {cell.label}
+                                        </div>
+                                        {cell.src ? (
+                                          <img
+                                            src={cell.src}
+                                            alt={`100% ${cell.label} ${u.nama}`}
+                                            referrerPolicy="no-referrer"
+                                            className="w-full h-[45mm] object-cover rounded-xs"
+                                          />
+                                        ) : (
+                                          <div className="h-[45mm] flex items-center justify-center bg-slate-50 text-slate-400 text-[8pt] rounded-xs">
+                                            Belum ada foto {cell.label.toLowerCase()}
+                                          </div>
+                                        )}
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {u.koordinatGps && (
+                            <div className="text-[8pt] text-slate-600 font-mono text-right">
+                              Koordinat GPS Lokasi: {u.koordinatGps}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </React.Fragment>
               ))}

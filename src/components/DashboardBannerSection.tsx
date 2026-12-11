@@ -107,7 +107,7 @@ export const DashboardBannerSection: React.FC<DashboardBannerSectionProps> = ({
         number: '04',
         tabLabel: 'Dokumentasi',
         kicker: `Tahap 04 · Geotagging & Sinkronisasi Cloud · ${vendorLabel}`,
-        title: 'Verifikasi 12 Slot Foto Lapangan ke Google Drive',
+        title: 'Verifikasi 8 Slot Foto Lapangan ke Google Drive',
         subtitle:
           'Setiap progres 0%, 50%, dan 100% tercatat otomatis lengkap dengan koordinat GPS dan stempel waktu resmi.',
         statPrimary: `${stats.withPhotosCount}/${stats.activeCount} unit berfoto`,

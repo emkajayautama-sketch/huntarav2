@@ -662,7 +662,7 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
                               <div className="truncate font-medium text-slate-900">{u.nama}</div>
                               {fieldMode && (
                                 <div className="truncate text-[11px] text-slate-500">
-                                  #{u.noBnba} · Desa {u.desa} · {totalPhotos}/12 foto
+                                  #{u.noBnba} · Desa {u.desa} · {totalPhotos}/8 foto
                                 </div>
                               )}
                             </div>
@@ -688,7 +688,7 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
                             {/* Mini Grafik Batang 3 Tahap (0%, 50%, 100%) */}
                             <div
                               className="hidden h-6 items-end gap-1 sm:flex"
-                              title={`Fisik ${prog}% · Foto ${totalPhotos}/12`}
+                              title={`Fisik ${prog}% · Foto ${totalPhotos}/8`}
                               aria-hidden="true"
                             >
                               <span
@@ -805,14 +805,14 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
                                 </dl>
                               </div>
 
-                              {/* Kolom 2: Progres & 12 Slot Foto */}
+                              {/* Kolom 2: Progres & 8 Slot Foto */}
                               <div className="space-y-3 border-t border-slate-200 pt-4 lg:col-span-4 lg:border-t-0 lg:border-l lg:pl-6 lg:pt-0">
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
                                     <span className="flex h-6 w-6 items-center justify-center rounded-md bg-sky-50 text-sky-600">
                                       <Camera className="h-3.5 w-3.5" aria-hidden="true" />
                                     </span>
-                                    <span>Tahapan Fisik &amp; Foto ({totalPhotos}/12)</span>
+                                    <span>Tahapan Fisik &amp; Foto ({totalPhotos}/8)</span>
                                   </div>
                                 </div>
 
@@ -838,14 +838,14 @@ export const UnitsView: React.FC<UnitsViewProps> = ({
                                     <div className="text-[11px] text-slate-500">Tahap 0%</div>
                                     <div className="mt-0.5 flex items-center gap-1 font-mono font-semibold tabular-nums text-slate-900">
                                       <ImageIcon className="h-3 w-3 text-slate-500" aria-hidden="true" />
-                                      <span>{c0}/4</span>
+                                      <span>{c0}/2</span>
                                     </div>
                                   </div>
                                   <div className="rounded-md border border-slate-200 bg-white px-2.5 py-2">
                                     <div className="text-[11px] text-slate-500">Tahap 50%</div>
                                     <div className="mt-0.5 flex items-center gap-1 font-mono font-semibold tabular-nums text-amber-700">
                                       <ImageIcon className="h-3 w-3 text-amber-500" aria-hidden="true" />
-                                      <span>{c50}/4</span>
+                                      <span>{c50}/2</span>
                                     </div>
                                   </div>
                                   <div className="rounded-md border border-slate-200 bg-white px-2.5 py-2">

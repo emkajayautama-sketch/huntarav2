@@ -210,16 +210,12 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
     const keys = [
       'FOTO_0_DEPAN',
       'FOTO_0_SAMPING',
-      'FOTO_0_DALAM',
-      'FOTO_0_MCK',
       'FOTO_50_DEPAN',
       'FOTO_50_SAMPING',
-      'FOTO_50_DALAM',
-      'FOTO_50_MCK',
       'FOTO_100_DEPAN',
       'FOTO_100_SAMPING',
-      'FOTO_100_DALAM',
       'FOTO_100_MCK',
+      'FOTO_100_DALAM',
     ];
     return keys.filter((k) => {
       const v = r[k];
@@ -373,7 +369,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
               {normalizedFolderId}
             </div>
             <div className="text-[11px] text-sky-700 font-medium mt-2 pt-2 border-t border-sky-100 flex items-center justify-between">
-              <span>12 Slot Foto / Unit</span>
+              <span>8 Slot Foto / Unit</span>
               <span className="font-mono">Auto-Sync</span>
             </div>
           </div>
@@ -914,7 +910,7 @@ export const GoogleSheetsView: React.FC<GoogleSheetsViewProps> = ({
                             {String(row.STATUS_TAGIHAN || 'BELUM_DITAGIHKAN')}
                           </span>
                         </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums font-medium">{photoCount}/12</td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums font-medium">{photoCount}/8</td>
                         <td className="py-3 px-4 text-right">
                           {row.FOLDER_GOOGLE_DRIVE ? (
                             <a
