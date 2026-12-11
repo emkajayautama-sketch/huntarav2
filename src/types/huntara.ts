@@ -329,6 +329,7 @@ export type PrintDocType =
   | 'SPP'
   | 'SPS'
   | 'PEMERIKSAAN'
+  | 'LAMPIRAN_PEMERIKSAAN'
   | 'BNBA_LIST'
   | 'DOKUMENTASI'
   | 'DENAH_ONLY';

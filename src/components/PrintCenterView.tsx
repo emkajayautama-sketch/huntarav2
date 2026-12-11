@@ -1,6 +1,6 @@
-import React, { useMemo } from 'react';
-import { Printer } from 'lucide-react';
-import { AppSettings, Batch, PrintConfig, PrintDocType, Unit, Vendor } from '../types/huntara';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Printer, RotateCcw } from 'lucide-react';
+import { AppSettings, Batch, PrintConfig, PrintDocType, RabItem, Unit, Vendor } from '../types/huntara';
 import { formatNumberDot, formatRupiah, getTodayIndonesian, hitungKeuangan, terbilangAngka } from '../utils/formatters';
 
 interface PrintCenterViewProps {
@@ -12,6 +12,103 @@ interface PrintCenterViewProps {
   onUpdateConfig: (partial: Partial<PrintConfig>) => void;
 }
 
+type ChecklistStatus = 'ADA' | 'TIDAK_ADA' | null;
+
+interface ChecklistEntry {
+  status: ChecklistStatus;
+  keterangan: string;
+}
+
+const LAMPIRAN_STORAGE_KEY = 'sim_huntara_lampiran_pemeriksaan_v1';
+
+const toRoman = (num: number): string => {
+  const romans: Array<[number, string]> = [
+    [10, 'X'],
+    [9, 'IX'],
+    [5, 'V'],
+    [4, 'IV'],
+    [1, 'I'],
+  ];
+  let n = num;
+  let out = '';
+  for (const [val, sym] of romans) {
+    while (n >= val) {
+      out += sym;
+      n -= val;
+    }
+  }
+  return out || String(num);
+};
+
+const getSubItemsForRab = (item: RabItem): Array<{ sub: string; text: string }> => {
+  const title = (item.uraian || '').toUpperCase();
+  if (title.includes('PERSIAPAN')) {
+    return [
+      { sub: 'a', text: 'Pengukuran & Pemasangan Bouwplank' },
+      { sub: 'b', text: 'Galian Tanah' },
+    ];
+  }
+  if (title.includes('LANTAI')) {
+    return [{ sub: 'a', text: 'Cor Beton Lantai Mutu K-175' }];
+  }
+  if (title.includes('RANGKA DINDING')) {
+    return [{ sub: 'a', text: 'Pemasangan Rangka Dinding Baja Ringan C75' }];
+  }
+  if (title.includes('DINDING')) {
+    return [
+      { sub: 'a', text: 'Pemasangan Dinding Partisi GRC 3.5mm' },
+      { sub: 'b', text: 'Pengecatan Dinding Baru' },
+    ];
+  }
+  if (title.includes('ATAP')) {
+    return [
+      { sub: 'a', text: 'Pemasangan Rangka Atap Baja Ringan C75' },
+      { sub: 'b', text: 'Pemasangan Reng Atap' },
+      { sub: 'c', text: 'Pemasangan Atap Spandek' },
+      { sub: 'd', text: 'Pemasangan Listplank Kalsiplank' },
+    ];
+  }
+  if (title.includes('PINTU') || title.includes('JENDELA')) {
+    return [
+      { sub: 'a', text: 'Pemasangan Pintu Utama (uk. 80x200)' },
+      { sub: 'b', text: 'Pemasangan Pintu Kamar Mandi (uk. 70x200)' },
+      { sub: 'c', text: 'Pemasangan Jendela' },
+    ];
+  }
+  if (title.includes('KANOPI')) {
+    return [
+      { sub: 'a', text: 'Pemasangan Rangka Kanopi Baja Ringan C75' },
+      { sub: 'b', text: 'Pemasangan Reng Atap Kanopi' },
+      { sub: 'c', text: 'Pemasangan Atap Spandek Kanopi' },
+    ];
+  }
+  if (title.includes('SANITASI')) {
+    return [
+      { sub: 'a', text: 'Pemasangan Closet Jongkok' },
+      { sub: 'b', text: 'Pemasangan Kran Air Bersih' },
+      { sub: 'c', text: 'Pekerjaan Septictank Buis Beton' },
+    ];
+  }
+  if (title.includes('LISTRIK')) {
+    return [
+      { sub: 'a', text: 'Instalasi Listrik (Kabel NYM)' },
+      { sub: 'b', text: 'Lampu LED' },
+      { sub: 'c', text: 'Saklar' },
+      { sub: 'd', text: 'Stop Kontak' },
+      { sub: 'e', text: 'MCB' },
+    ];
+  }
+  const parts = (item.keterangan || item.uraian || '')
+    .split(/[,&]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const letters = 'abcdefghijklmnopqrstuvwxyz';
+  if (parts.length > 0) {
+    return parts.map((text, idx) => ({ sub: letters[idx] || String(idx + 1), text }));
+  }
+  return [{ sub: 'a', text: item.uraian }];
+};
+
 export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
   units,
   batches,
@@ -20,6 +117,67 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
   printConfig,
   onUpdateConfig,
 }) => {
+  const [checklistMap, setChecklistMap] = useState<Record<string, ChecklistEntry>>(() => {
+    try {
+      const saved = localStorage.getItem(LAMPIRAN_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAMPIRAN_STORAGE_KEY, JSON.stringify(checklistMap));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [checklistMap]);
+
+  const toggleChecklistStatus = (key: string, nextStatus: 'ADA' | 'TIDAK_ADA') => {
+    setChecklistMap((prev) => {
+      const current = prev[key] || { status: null, keterangan: '' };
+      const toggled: ChecklistStatus = current.status === nextStatus ? null : nextStatus;
+      return {
+        ...prev,
+        [key]: { ...current, status: toggled },
+      };
+    });
+  };
+
+  const updateChecklistKeterangan = (key: string, keterangan: string) => {
+    setChecklistMap((prev) => {
+      const current = prev[key] || { status: null, keterangan: '' };
+      return {
+        ...prev,
+        [key]: { ...current, keterangan },
+      };
+    });
+  };
+
+  const rabChecklistSections = useMemo(() => {
+    const sourceRab: RabItem[] =
+      settings.itemRab && settings.itemRab.length > 0
+        ? settings.itemRab
+        : [
+            { no: 1, uraian: 'PEKERJAAN PERSIAPAN', bobot: 4.79, p0: 0, p50: 4.79, p100: 4.79, keterangan: 'Pengukuran, bouwplank & galian tanah' },
+            { no: 2, uraian: 'PEKERJAAN LANTAI', bobot: 2.64, p0: 0, p50: 2.64, p100: 2.64, keterangan: 'Cor beton lantai mutu K-175' },
+            { no: 3, uraian: 'PEKERJAAN RANGKA DINDING', bobot: 29.78, p0: 0, p50: 29.78, p100: 29.78, keterangan: 'Rangka dinding baja ringan C75' },
+            { no: 4, uraian: 'PEKERJAAN DINDING', bobot: 24.32, p0: 0, p50: 12.79, p100: 24.32, keterangan: 'Partisi GRC 3.5mm & pengecatan tembok' },
+            { no: 5, uraian: 'PEKERJAAN ATAP', bobot: 21.94, p0: 0, p50: 0, p100: 21.94, keterangan: 'Rangka atap C75, spandek & lisplank' },
+            { no: 6, uraian: 'PEKERJAAN PINTU DAN JENDELA', bobot: 6.97, p0: 0, p50: 0, p100: 6.97, keterangan: 'Pintu uk. 80*200, 70*200 & jendela' },
+            { no: 7, uraian: 'PEKERJAAN KANOPI', bobot: 1.1, p0: 0, p50: 0, p100: 1.1, keterangan: 'Rangka kanopi & atap spandek' },
+            { no: 8, uraian: 'PEKERJAAN SANITASI', bobot: 3.55, p0: 0, p50: 0, p100: 3.55, keterangan: 'Closet jongkok, kran & septictank' },
+            { no: 9, uraian: 'PEKERJAAN LISTRIK', bobot: 4.91, p0: 0, p50: 0, p100: 4.91, keterangan: 'Kabel NYM, lampu LED, saklar & MCB' },
+          ];
+
+    return sourceRab.map((item, idx) => ({
+      roman: toRoman(item.no || idx + 1),
+      title: item.uraian,
+      items: getSubItemsForRab(item),
+    }));
+  }, [settings.itemRab]);
+
   const activeBatch = useMemo(
     () => batches.find((b) => b.id === printConfig.batchId) || batches[0] || null,
     [batches, printConfig.batchId]
@@ -164,6 +322,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
   const showSpp = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'SPP';
   const showSps = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'SPS';
   const showPemeriksaan = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'PEMERIKSAAN';
+  const showLampiranPemeriksaan = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'LAMPIRAN_PEMERIKSAAN';
   const showBnba = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'BNBA_LIST';
   const showDocs = printConfig.docType === 'FULL_PACKAGE' || printConfig.docType === 'DOKUMENTASI';
   const showDenah = printConfig.docType === 'DENAH_ONLY';
@@ -400,6 +559,7 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
               <option value="SPP">Surat Permohonan Pembayaran (SPP)</option>
               <option value="SPS">Surat Pemberitahuan Selesai (SPS)</option>
               <option value="PEMERIKSAAN">Permohonan Pemeriksaan</option>
+              <option value="LAMPIRAN_PEMERIKSAAN">Lampiran Daftar Kelengkapan Pemeriksaan Fisik (A4)</option>
               <option value="BNBA_LIST">Lampiran Daftar BNBA</option>
               <option value="DENAH_ONLY">Surat Pernyataan Denah</option>
               <option value="FULL_PACKAGE">Paket Lengkap Semua Dokumen</option>
@@ -969,6 +1129,175 @@ export const PrintCenterView: React.FC<PrintCenterViewProps> = ({
                 </div>
                 {renderTtdBlock('right')}
               </div>
+            )}
+
+            {/* 3C. LAMPIRAN DAFTAR KELENGKAPAN BERITA ACARA PEMERIKSAAN FISIK */}
+            {showLampiranPemeriksaan && (
+              <>
+                <div className="no-print max-w-[210mm] mx-auto mb-3 bg-sky-50 border border-sky-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-900">
+                  <div>
+                    <strong>Ceklis Pemeriksaan Manual (Sesuai RAB):</strong> Klik kolom <strong>ADA</strong> /{' '}
+                    <strong>TIDAK ADA</strong> untuk mencentang manual, dan ketik langsung pada kolom{' '}
+                    <strong>KETERANGAN</strong>. Biarkan kosong jika ingin diisi tulis tangan setelah dicetak.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setChecklistMap({})}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-sky-300 text-sky-800 font-semibold hover:bg-sky-100 cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Kosongkan Semua</span>
+                  </button>
+                </div>
+                {targetUnits.map((u) => (
+                  <div key={`lamp-pem-${u.id}`} className="print-sheet">
+                    {renderKopSurat()}
+                    <div className="text-center font-bold text-[10pt] uppercase leading-snug mb-3">
+                      <div className="text-[8.5pt] font-semibold tracking-wider text-slate-700 mb-0.5">
+                        LAMPIRAN BERITA ACARA PEMERIKSAAN
+                      </div>
+                      <div className="text-[10.5pt] font-black">
+                        DAFTAR KELENGKAPAN BERITA ACARA PEMERIKSAAN FISIK
+                      </div>
+                      <div className="text-[8.5pt] font-bold text-slate-800">
+                        DALAM RANGKA PENANGANAN DARURAT BENCANA ALAM GEMPA BUMI
+                      </div>
+                      <div className="text-[8.5pt] font-bold text-slate-800">
+                        DI WILAYAH {(vendor?.kabupaten || 'KABUPATEN NAGEKEO').toUpperCase()}{' '}
+                        {(vendor?.provinsi || 'PROVINSI NUSA TENGGARA TIMUR').toUpperCase()} TAHUN 2026
+                      </div>
+                    </div>
+
+                    <div className="text-[9pt] space-y-0.5 mb-2.5 border-b border-slate-900 pb-2">
+                      <div className="grid grid-cols-12">
+                        <span className="col-span-3 font-semibold text-slate-700">Penyedia Jasa</span>
+                        <span className="col-span-1">:</span>
+                        <span className="col-span-8 font-bold">{vendor?.nama}</span>
+                      </div>
+                      <div className="grid grid-cols-12">
+                        <span className="col-span-3 font-semibold text-slate-700">Nama Pekerjaan</span>
+                        <span className="col-span-1">:</span>
+                        <span className="col-span-8 font-bold">{settings.namaPaketDefault}</span>
+                      </div>
+                      <div className="grid grid-cols-12">
+                        <span className="col-span-3 font-semibold text-slate-700">Lokasi Pekerjaan</span>
+                        <span className="col-span-1">:</span>
+                        <span className="col-span-8 font-bold">
+                          Desa {u.desa}, Kec. {u.kecamatan || 'Aesesa'}, {vendor?.kabupaten || 'Kab. Nagekeo'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-12">
+                        <span className="col-span-3 font-semibold text-slate-700">Nama Penerima</span>
+                        <span className="col-span-1">:</span>
+                        <span className="col-span-8 font-black uppercase">
+                          #{u.noBnba} — {u.nama}
+                        </span>
+                      </div>
+                    </div>
+
+                    <table className="w-full text-[8.5pt] border-collapse border border-slate-900 mb-3">
+                      <thead>
+                        <tr className="bg-slate-100 text-center font-bold">
+                          <th className="border border-slate-900 py-1 px-1.5 w-9">NO</th>
+                          <th className="border border-slate-900 py-1 px-2.5 text-left">URAIAN (SESUAI RAB)</th>
+                          <th className="border border-slate-900 py-1 px-1.5 w-14">ADA</th>
+                          <th className="border border-slate-900 py-1 px-1.5 w-16">TIDAK ADA</th>
+                          <th className="border border-slate-900 py-1 px-2.5 w-44">KETERANGAN</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rabChecklistSections.map((sec) => (
+                          <React.Fragment key={sec.roman}>
+                            <tr className="bg-slate-50 font-bold">
+                              <td className="border border-slate-900 py-0.5 px-1.5 text-center">{sec.roman}</td>
+                              <td colSpan={4} className="border border-slate-900 py-0.5 px-2.5 uppercase">
+                                {sec.title}
+                              </td>
+                            </tr>
+                            {sec.items.map((it) => {
+                              const cellKey = `${u.id}::${sec.roman}::${it.sub}`;
+                              const entry = checklistMap[cellKey] || { status: null, keterangan: '' };
+                              return (
+                                <tr key={it.sub}>
+                                  <td className="border border-slate-900 py-0.5 px-1.5 text-center font-mono"></td>
+                                  <td className="border border-slate-900 py-0.5 px-2.5 pl-5">
+                                    {it.sub}. {it.text}
+                                  </td>
+                                  <td
+                                    onClick={() => toggleChecklistStatus(cellKey, 'ADA')}
+                                    title="Klik untuk centang ADA / hapus centang"
+                                    className="border border-slate-900 py-0.5 px-1.5 text-center font-bold text-slate-900 cursor-pointer select-none hover:bg-emerald-50 print:hover:bg-transparent transition-colors"
+                                  >
+                                    {entry.status === 'ADA' ? '✓' : ''}
+                                  </td>
+                                  <td
+                                    onClick={() => toggleChecklistStatus(cellKey, 'TIDAK_ADA')}
+                                    title="Klik untuk centang TIDAK ADA / hapus centang"
+                                    className="border border-slate-900 py-0.5 px-1.5 text-center font-bold text-slate-900 cursor-pointer select-none hover:bg-rose-50 print:hover:bg-transparent transition-colors"
+                                  >
+                                    {entry.status === 'TIDAK_ADA' ? '✓' : ''}
+                                  </td>
+                                  <td className="border border-slate-900 py-0.5 px-1.5 align-middle">
+                                    <input
+                                      type="text"
+                                      value={entry.keterangan}
+                                      onChange={(e) => updateChecklistKeterangan(cellKey, e.target.value)}
+                                      placeholder="Isi keterangan..."
+                                      className="w-full bg-transparent border-0 outline-none text-[8pt] text-slate-900 placeholder:text-slate-300 print:placeholder:text-transparent focus:bg-amber-50/60 px-1 rounded"
+                                    />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </React.Fragment>
+                        ))}
+                      </tbody>
+                    </table>
+
+                    <div className="text-[8.5pt] text-center mb-2.5 font-semibold">
+                      Hari .........., Tanggal .........., Bulan .........., Tahun 2026
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3 text-[8pt] mt-2">
+                      <div>
+                        <div className="font-bold text-center">Tim Penyedia Jasa</div>
+                        <div className="text-slate-600 text-center text-[7.5pt] mb-2">{vendor?.nama}</div>
+                        <div className="space-y-3 px-2">
+                          <div>1. .........................................</div>
+                          <div>2. .........................................</div>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-bold text-center">Tim Pemerintah Daerah</div>
+                        <div className="text-slate-600 text-center text-[7.5pt] mb-2">
+                          {vendor?.kabupaten || 'Kabupaten Nagekeo'}
+                        </div>
+                        <div className="space-y-3 px-2">
+                          <div>1. .........................................</div>
+                          <div>2. .........................................</div>
+                          <div>3. .........................................</div>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-bold text-center">Tim BNPB</div>
+                        <div className="text-slate-600 text-center text-[7.5pt] mb-2">
+                          Badan Nasional Penanggulangan Bencana
+                        </div>
+                        <div className="space-y-3 px-2">
+                          <div>1. .........................................</div>
+                          <div>2. .........................................</div>
+                          <div>3. .........................................</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 pt-2 border-t border-slate-300 text-[7.5pt] text-slate-700 leading-snug">
+                      <span className="font-bold">Note :</span> Laporan Rekapitulasi Ini Berdasarkan Hasil
+                      Pemeriksaan Lapangan, Hasil Pemeriksaan Terlampir.
+                    </div>
+                  </div>
+                ))}
+              </>
             )}
 
             {/* 4. LAMPIRAN DAFTAR BNBA */}
